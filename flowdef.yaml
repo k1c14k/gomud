@@ -1,0 +1,131 @@
+# GoMud Flow Definitions for Twerk
+flows:
+  GoMudMilestoneFlow:
+    project: GOMUD
+    props:
+      milestone: GitHubMilestone
+      milestoneStatus: str
+      url: str
+      description: str
+    subflows:
+      issues: GoMudIssueFlow
+    logicalStatus:
+      to_do: "all(issues).status == 'to_do'"
+      done: "all(issues).status == 'done'"
+      in_progress: "otherwise"
+
+  GoMudIssueFlow:
+    project: GOMUD
+    props:
+      issue: GitHubIssue
+      issueStatus: str
+      url: str
+      labels: str
+      milestone: str
+      description: str
+    tasks:
+      code: GoMudCodeTask
+      bug: GoMudBugTask
+      review: GoMudReviewTask
+    logicalStatus:
+      blocked: "exist(tasks).status == 'blocked'"
+      done: "all(tasks).status == 'done'"
+      in_progress: "exist(tasks).status == 'in_progress' or (exist(tasks).status == 'done' and exist(tasks).status == 'to_do')"
+      to_do: "otherwise"
+
+tasks:
+  GoMudCodeTask:
+    props:
+      issue: GitHubIssue
+      description: str
+      pr: GitHubPullRequest
+    artifactRequired: testing_log.md
+    trackerStateMap:
+      to_do: open
+      in_progress: open
+      done: closed
+      blocked: open
+    rules:
+      done: "GoMudReviewTask(this, pr)"
+    promptTemplate: |
+      # Implementacja zadania GoMud: {title}
+
+      - **Slug:** `{slug}` (iteracja: {iteration})
+      - **Issue:** `{key}` ({tracker})
+      - **Stan:** `{state}`
+      {parent_section}
+      {flow_section}
+      ## Opis zadania (GitHub Issue)
+      {description}
+
+      {env_section}
+      ## Dotychczasowe artefakty
+      {artifacts_section}
+
+      ## Oczekiwany wynik
+      1. Zapoznaj się z kodem Go (`internal/`, `cmd/`, `mudlib/`) i zaimplementuj wymagane zmiany zgodnie z opisem GitHub Issue.
+      2. Dodaj lub zaktualizuj testy jednostkowe i uruchom `go test ./...` oraz `go vet ./...`.
+      3. Zapisz raport weryfikacji w pliku `{artifact_required}`.
+      4. Wykonaj odpowiednią akcję `twerk`:
+      {actions_section}
+
+  GoMudReviewTask:
+    props:
+      code: GoMudCodeTask
+    artifactRequired: review_log.md
+    trackerStateMap:
+      in_progress: open
+      done: closed
+    rules:
+      accept: "code.issue.status = 'done'"
+      reject: "code.status = 'to_do'"
+    promptTemplate: |
+      # Code Review GoMud: {title}
+
+      - **Slug:** `{slug}` | **Issue:** `{key}` ({tracker})
+      {flow_section}
+      ## Zakres przeglądu
+      {description}
+
+      {env_section}
+      ## Istniejące artefakty
+      {artifacts_section}
+
+      ## Wynik przeglądu (`twerk`)
+      Sprawdź poprawność zmian w Go, zgodność z opisem GitHub Issue oraz pokrycie testami (`go test ./...`, `go vet ./...`).
+      Zapisz uwagi w `{artifact_required}`, a następnie zaakceptuj lub odrzuć (odrzucenie utworzy nową iterację zadania):
+      {actions_section}
+
+  GoMudBugTask:
+    inherits: GoMudCodeTask
+    props:
+      issue: GitHubIssue
+    artifactRequired: fix_log.md
+    trackerStateMap:
+      to_do: open
+      in_progress: open
+      done: closed
+      blocked: open
+    rules:
+      notabug: "issue.status = 'closed:not_planned'"
+    promptTemplate: |
+      # Naprawa błędu GoMud: {title}
+
+      - **Slug:** `{slug}` (iteracja: {iteration})
+      - **Issue:** `{key}` ({tracker})
+      - **Stan:** `{state}`
+      {parent_section}
+      {flow_section}
+      ## Opis błędu (GitHub Issue)
+      {description}
+
+      {env_section}
+      ## Istniejące artefakty
+      {artifacts_section}
+
+      ## Instrukcje wykonania
+      1. Odtwórz błąd testem w Go (`go test ./...`) i zidentyfikuj przyczynę źródłową.
+      2. Wdróż poprawkę wraz z testem regresyjnym i uruchom `go test ./...` oraz `go vet ./...`.
+      3. Zapisz raport weryfikacji w pliku `{artifact_required}`.
+      4. Zakończ lub oznacz jako `notabug` / `blocked` poleceniem `twerk`:
+      {actions_section}
