@@ -299,7 +299,7 @@ func stringState(l *Lexer) State {
 	escaped := false
 	for {
 		if l.pos >= len(l.input) {
-			l.tokens <- Token{EofToken, ""}
+			l.tokens <- Token{InvalidToken, "Unterminated string literal"}
 			return nil
 		}
 		switch l.input[l.pos] {

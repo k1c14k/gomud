@@ -3,8 +3,8 @@ package game
 import "goMud/internal/vm"
 
 type HandlerContext struct {
-	player vm.ObjectValue
-	room   vm.ObjectValue
+	player *vm.ObjectValue
+	room   *vm.ObjectValue
 }
 
 func newHandlerContext() *HandlerContext {
@@ -14,17 +14,25 @@ func newHandlerContext() *HandlerContext {
 func (h *HandlerContext) GetObjectValueFromContext(key string) *vm.ObjectValue {
 	switch key {
 	case "player":
-		return &h.player
+		return h.player
 	case "room":
-		return &h.room
+		return h.room
 	}
 	return nil
 }
 
 func (h *HandlerContext) setPlayer(object *vm.Object) {
-	h.player = *vm.NewObjectValue(object)
+	if object == nil {
+		h.player = nil
+		return
+	}
+	h.player = vm.NewObjectValue(object)
 }
 
 func (h *HandlerContext) setRoom(location *vm.Object) {
-	h.room = *vm.NewObjectValue(location)
+	if location == nil {
+		h.room = nil
+		return
+	}
+	h.room = vm.NewObjectValue(location)
 }

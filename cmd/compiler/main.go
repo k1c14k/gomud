@@ -11,13 +11,10 @@ import (
 	"github.com/sirupsen/logrus"
 )
 
-func main() {
-	source := flag.String("source", "", "Path to the source file")
-	flag.Parse()
-	b, err := os.ReadFile(*source)
+func compileFile(source string) (string, error) {
+	b, err := os.ReadFile(source)
 	if err != nil {
-		logrus.Error("Error reading file:", err)
-		return
+		return "", fmt.Errorf("error reading file: %w", err)
 	}
 
 	l := lexer.NewLexer(string(b))
@@ -25,9 +22,20 @@ func main() {
 	p := parser.NewParser(l)
 	ast, err := p.Parse()
 	if err != nil {
-		logrus.Error("Error parsing file: ", err)
-		return
+		return "", fmt.Errorf("error parsing file: %w", err)
 	}
 	aout := compiler.NewCompiler(ast).Compile()
-	fmt.Println(aout)
+	return fmt.Sprint(aout), nil
+}
+
+func main() {
+	source := flag.String("source", "", "Path to the source file")
+	flag.Parse()
+
+	out, err := compileFile(*source)
+	if err != nil {
+		logrus.Error(err)
+		os.Exit(1)
+	}
+	fmt.Println(out)
 }

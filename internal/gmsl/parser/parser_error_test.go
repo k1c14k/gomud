@@ -179,6 +179,26 @@ func TestParserInvalidInputsReturnError(t *testing.T) {
 			wantErrContains: "unexpected token",
 		},
 		{
+			name:            "top-level unterminated string literal",
+			input:           `"unterminated`,
+			wantErrContains: "unexpected token",
+		},
+		{
+			name:            "trailing unterminated string after valid function",
+			input:           `func test() {} "unterminated`,
+			wantErrContains: "unexpected token",
+		},
+		{
+			name:            "unterminated string with escaped quote at EOF",
+			input:           `func test() { x := "hello\"`,
+			wantErrContains: "unexpected token",
+		},
+		{
+			name:            "unterminated string with trailing backslash at EOF",
+			input:           `func test() { x := "hello\`,
+			wantErrContains: "unexpected token",
+		},
+		{
 			name:            "multiline string literal invalid token",
 			input:           "func test() { x := \"hello\nworld\" }",
 			wantErrContains: "unexpected token",
@@ -244,6 +264,18 @@ func TestParserEmptyInputSucceeds(t *testing.T) {
 	}
 	if ast == nil {
 		t.Fatal("expected non-nil empty Class AST for empty input")
+	}
+}
+
+func TestParserEscapedBackslashStringSucceeds(t *testing.T) {
+	l := lexer.NewLexer(`func test() { x := "hello\\" }`)
+	p := NewParser(l)
+	ast, err := p.Parse()
+	if err != nil {
+		t.Fatalf("expected no error for escaped backslash string, got %v", err)
+	}
+	if ast == nil || len(ast.Functions) != 1 {
+		t.Fatalf("expected 1 parsed function, got %v", ast)
 	}
 }
 

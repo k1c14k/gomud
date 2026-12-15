@@ -47,9 +47,18 @@ func (ef *ExecutionFrame) GetObjectFromContext(name string) ObjectValue {
 }
 
 func (ef *ExecutionFrame) call(object ObjectValue, method Value) {
+	if object.value == nil {
+		logrus.Errorf("Cannot call method %q on nil object", method.String())
+		return
+	}
 	objectValue := *object.value
 	cls := objectValue.GetClass()
-	m := cls.GetMethod(method.(*StringValue).Value)
+	methodName := method.(*StringValue).Value
+	m := cls.GetMethod(methodName)
+	if m == nil {
+		logrus.Errorf("Method %q not found on class %q", methodName, cls.name)
+		return
+	}
 	switch m.(type) {
 	case *vmMethod:
 		ef.nextFrame = NewExecutionFrame(ef.contextProvider)

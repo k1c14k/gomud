@@ -1,6 +1,10 @@
 package vm
 
-import "github.com/sirupsen/logrus"
+import (
+	"sync"
+
+	"github.com/sirupsen/logrus"
+)
 
 type Command interface {
 	Handle(vm *VirtualMachine)
@@ -35,25 +39,34 @@ func (c *StopCommand) Handle(vm *VirtualMachine) {
 
 type VirtualMachine struct {
 	commandChannel chan Command
+	classesMu      sync.RWMutex
 	classes        map[string]Class
 }
 
-var instance *VirtualMachine
+var (
+	instance   *VirtualMachine
+	instanceMu sync.Mutex
+)
+
+func NewVirtualMachine() *VirtualMachine {
+	return &VirtualMachine{
+		commandChannel: make(chan Command),
+		classes:        make(map[string]Class),
+	}
+}
 
 func GetVirtualMachine() *VirtualMachine {
+	instanceMu.Lock()
+	defer instanceMu.Unlock()
 	if instance == nil {
-		instance = &VirtualMachine{
-			commandChannel: make(chan Command),
-			classes:        make(map[string]Class),
-		}
+		instance = NewVirtualMachine()
 	}
 	return instance
 }
 
 func (vm *VirtualMachine) Run() {
 	logrus.Info("VM started")
-	for {
-		command := <-vm.commandChannel
+	for command := range vm.commandChannel {
 		command.Handle(vm)
 	}
 }
@@ -62,15 +75,50 @@ func (vm *VirtualMachine) Stop() {
 	vm.commandChannel <- &StopCommand{}
 }
 
-func (vm *VirtualMachine) getClass(name string) Class {
-	if _, ok := vm.classes[name]; !ok {
-		vm.classes[name] = *newClass(name)
+func (vm *VirtualMachine) getClass(name string) (Class, error) {
+	vm.classesMu.RLock()
+	if cls, ok := vm.classes[name]; ok {
+		vm.classesMu.RUnlock()
+		return cls, nil
+	}
+	vm.classesMu.RUnlock()
+
+	cls, err := newClass(name)
+	if err != nil {
+		return Class{}, err
 	}
 
-	return vm.classes[name]
+	vm.classesMu.Lock()
+	if existing, ok := vm.classes[name]; ok {
+		vm.classesMu.Unlock()
+		return existing, nil
+	}
+	vm.classes[name] = *cls
+	vm.classesMu.Unlock()
+	return *cls, nil
+}
+
+func (vm *VirtualMachine) NewObject(name string) (*Object, error) {
+	class, err := vm.getClass(name)
+	if err != nil {
+		return nil, err
+	}
+	return &Object{class}, nil
+}
+
+func (vm *VirtualMachine) ClearClasses() {
+	vm.classesMu.Lock()
+	vm.classes = make(map[string]Class)
+	vm.classesMu.Unlock()
 }
 
 func (vm *VirtualMachine) execute(object Object, method string, arguments []Value, contextProvider ContextProvider) {
+	defer func() {
+		if r := recover(); r != nil {
+			logrus.Errorf("VM execution error in %s.%s: %v", object.GetClass().name, method, r)
+		}
+	}()
+
 	ef := NewExecutionFrame(contextProvider)
 
 	calleeObjectValue := *NewObjectValue(&object)
