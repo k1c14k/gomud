@@ -51,8 +51,15 @@ func (s *Server) Start() {
 		lineSenderChannel := make(chan string)
 		tTelnet := NewTelnet(connectionChannel, readChannel, lineHandlerChannel, lineSenderChannel)
 
+		if _, err := game.NewHandler(lineHandlerChannel, lineSenderChannel); err != nil {
+			logrus.Errorf("Skipping connection: failed to initialize game handler: %v", err)
+			if closeErr := conn.Close(); closeErr != nil {
+				logrus.Error("Error closing connection:", closeErr)
+			}
+			continue
+		}
+
 		go tConnection.HandleConnection()
 		go tTelnet.HandleConnection()
-		game.NewHandler(lineHandlerChannel, lineSenderChannel)
 	}
 }
