@@ -18,9 +18,8 @@ func (o *Object) String() string {
 	return buff.String()
 }
 
-func NewObject(name string) *Object {
-	class := instance.getClass(name)
-	return &Object{class}
+func NewObject(name string) (*Object, error) {
+	return GetVirtualMachine().NewObject(name)
 }
 
 func NewObjectFromClass(class Class) *Object {

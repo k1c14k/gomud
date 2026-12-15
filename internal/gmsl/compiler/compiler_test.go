@@ -27,7 +27,10 @@ func action() {
 `
 	l := lexer.NewLexer(input)
 	p := parser.NewParser(l)
-	ast := p.Parse()
+	ast, err := p.Parse()
+	if err != nil {
+		t.Fatalf("Failed to parse AST: %v", err)
+	}
 
 	if ast == nil {
 		t.Fatal("Failed to parse AST")

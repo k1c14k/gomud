@@ -42,6 +42,9 @@ func (l *Lexer) nextToken() *Token {
 		case t := <-l.tokens:
 			return &t
 		default:
+			if l.state == nil {
+				return &Token{EofToken, ""}
+			}
 			l.state = l.state(l)
 		}
 	}
@@ -293,27 +296,31 @@ func parenthesisState(l *Lexer) State {
 }
 
 func stringState(l *Lexer) State {
-	lastChar := rune(0)
+	escaped := false
 	for {
 		if l.pos >= len(l.input) {
-			l.tokens <- Token{EofToken, ""}
+			l.tokens <- Token{InvalidToken, "Unterminated string literal"}
 			return nil
 		}
 		switch l.input[l.pos] {
 		case '"':
-			if lastChar != '\\' {
+			if !escaped {
 				val := l.input[l.start:l.pos]
 				l.emit(StringToken, val, 1) // Advance past closing quote
 				return defaultState
 			}
 			l.pos++
+			escaped = false
+		case '\\':
+			l.pos++
+			escaped = !escaped
 		case '\r', '\n':
 			l.invalidToken()
 			return nil
 		default:
 			l.pos++
+			escaped = false
 		}
-		lastChar = rune(l.input[l.pos])
 	}
 }
 
