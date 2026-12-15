@@ -87,3 +87,26 @@ func TestLexer(t *testing.T) {
 		})
 	}
 }
+
+func TestLexerPeekAndReadPastEOFDoNotPanic(t *testing.T) {
+	l := NewLexer("func test() {")
+	for {
+		tok := l.ReadNext()
+		if tok.Typ == EofToken {
+			break
+		}
+	}
+
+	peeked := l.PeekSome(2)
+	if len(peeked) != 2 || peeked[0].Typ != EofToken || peeked[1].Typ != EofToken {
+		t.Fatalf("expected two EofTokens past EOF, got %+v", peeked)
+	}
+}
+
+func TestLexerUnterminatedStringDoesNotPanic(t *testing.T) {
+	l := NewLexer(`"unterminated`)
+	tok := l.ReadNext()
+	if tok.Typ != EofToken {
+		t.Fatalf("expected EofToken for unterminated string, got %v", tok)
+	}
+}

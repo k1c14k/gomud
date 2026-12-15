@@ -31,7 +31,10 @@ func newClass(name string) *Class {
 
 	l := lexer.NewLexer(string(b))
 	p := parser.NewParser(l)
-	ast := p.Parse()
+	ast, err := p.Parse()
+	if err != nil {
+		logrus.Panic("Error parsing class: ", err)
+	}
 	aOut := compiler.NewCompiler(ast).Compile()
 
 	return &Class{name: name, methods: NewMethodsFromAssembly(aOut)}

@@ -2,8 +2,7 @@ package parser
 
 import (
 	"goMud/internal/gmsl/lexer"
-
-	"github.com/sirupsen/logrus"
+	"strconv"
 )
 
 func newClass(token *lexer.Token) *Class {
@@ -54,12 +53,16 @@ func newBinaryExpression(token *lexer.Token) *BinaryExpression {
 	return &BinaryExpression{token: token}
 }
 
-func newStringLiteralExpression(token *lexer.Token) *StringLiteralExpression {
+func newStringLiteralExpression(token *lexer.Token) (*StringLiteralExpression, error) {
 	valueString, err := token.GetValueString()
 	if err != nil {
-		logrus.Panic("Error parsing string value", err)
+		return nil, &ParseError{
+			Message: "error parsing string literal",
+			Token:   token,
+			Err:     err,
+		}
 	}
-	return &StringLiteralExpression{token: token, Value: valueString}
+	return &StringLiteralExpression{token: token, Value: valueString}, nil
 }
 
 func newIfStatement(condition *Expression, consequence *[]Statement, alternative *[]Statement, token *lexer.Token) *IfStatement {
@@ -90,8 +93,16 @@ func newVariableDeclarationStatement(name *Identifier, typ *Type, token *lexer.T
 	}
 }
 
-func newNumericLiteralExpression(token *lexer.Token) *NumericLiteralExpression {
-	return &NumericLiteralExpression{token: token}
+func newNumericLiteralExpression(token *lexer.Token) (*NumericLiteralExpression, error) {
+	val, err := strconv.Atoi(token.GetRawValue())
+	if err != nil {
+		return nil, &ParseError{
+			Message: "error parsing numeric literal",
+			Token:   token,
+			Err:     err,
+		}
+	}
+	return &NumericLiteralExpression{token: token, value: val}, nil
 }
 
 func newReturnStatement(value *Expression, source *lexer.Token) Statement {

@@ -33,7 +33,10 @@ func TestParserRegression(t *testing.T) {
 
 			l := lexer.NewLexer(string(b))
 			p := NewParser(l)
-			ast := p.Parse()
+			ast, err := p.Parse()
+			if err != nil {
+				t.Fatalf("Unexpected parse error: %v", err)
+			}
 
 			if ast == nil {
 				t.Fatal("Expected AST, got nil")

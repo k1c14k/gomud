@@ -23,7 +23,11 @@ func main() {
 	l := lexer.NewLexer(string(b))
 
 	p := parser.NewParser(l)
-	ast := p.Parse()
+	ast, err := p.Parse()
+	if err != nil {
+		logrus.Error("Error parsing file: ", err)
+		return
+	}
 	aout := compiler.NewCompiler(ast).Compile()
 	fmt.Println(aout)
 }
