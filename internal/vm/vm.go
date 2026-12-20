@@ -115,6 +115,9 @@ func (vm *VirtualMachine) ClearClasses() {
 func (vm *VirtualMachine) execute(object Object, method string, arguments []Value, contextProvider ContextProvider) {
 	defer func() {
 		if r := recover(); r != nil {
+			if entry, ok := r.(*logrus.Entry); ok {
+				r = entry.Message
+			}
 			logrus.Errorf("VM execution error in %s.%s: %v", object.GetClass().name, method, r)
 		}
 	}()
@@ -128,7 +131,9 @@ func (vm *VirtualMachine) execute(object Object, method string, arguments []Valu
 		ef.valueStack.push(arg)
 	}
 
-	ef.call(calleeObjectValue, methodValue)
+	if err := ef.call(calleeObjectValue, methodValue); err != nil {
+		logrus.Errorf("VM execution error in %s.%s: %v", object.GetClass().name, method, err)
+	}
 }
 
 func GetCommandChannel() chan Command {

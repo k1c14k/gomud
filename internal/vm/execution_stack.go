@@ -1,6 +1,10 @@
 package vm
 
-import "github.com/sirupsen/logrus"
+import (
+	"fmt"
+
+	"github.com/sirupsen/logrus"
+)
 
 type RegisterType int
 
@@ -38,59 +42,95 @@ func (ef *ExecutionFrame) GetFromStringPool(index int) string {
 	return ef.stringPool[index]
 }
 
-func (ef *ExecutionFrame) GetObjectFromContext(name string) ObjectValue {
+func (ef *ExecutionFrame) getObjectFromContext(name string) (ObjectValue, error) {
+	if ef.contextProvider == nil {
+		return ObjectValue{}, fmt.Errorf("context provider is nil when looking up %q", name)
+	}
 	obj := ef.contextProvider.GetObjectValueFromContext(name)
 	if obj == nil {
-		logrus.Panic("Object not found in context")
+		return ObjectValue{}, fmt.Errorf("object %q not found in context", name)
 	}
-	return *obj
+	return *obj, nil
 }
 
-func (ef *ExecutionFrame) call(object ObjectValue, method Value) {
+func (ef *ExecutionFrame) GetObjectFromContext(name string) ObjectValue {
+	obj, err := ef.getObjectFromContext(name)
+	if err != nil {
+		logrus.Panic(err.Error())
+	}
+	return obj
+}
+
+func (ef *ExecutionFrame) call(object ObjectValue, method Value) error {
+	if method == nil {
+		return fmt.Errorf("cannot call nil method")
+	}
+	methodStr, ok := method.(*StringValue)
+	if !ok {
+		return fmt.Errorf("method name %q is not a string", method.String())
+	}
+	methodName := methodStr.Value
 	if object.value == nil {
-		logrus.Errorf("Cannot call method %q on nil object", method.String())
-		return
+		return fmt.Errorf("cannot call method %q on nil object", methodName)
 	}
 	objectValue := *object.value
 	cls := objectValue.GetClass()
-	methodName := method.(*StringValue).Value
 	m := cls.GetMethod(methodName)
 	if m == nil {
-		logrus.Errorf("Method %q not found on class %q", methodName, cls.name)
-		return
+		return fmt.Errorf("method %q not found on class %q", methodName, cls.name)
 	}
-	switch m.(type) {
+	switch m := m.(type) {
 	case *vmMethod:
+		if ef.valueStack.pos < m.GetArgumentCount() {
+			return fmt.Errorf("not enough arguments for method %q on class %q: need %d, have %d", methodName, cls.name, m.GetArgumentCount(), ef.valueStack.pos)
+		}
 		ef.nextFrame = NewExecutionFrame(ef.contextProvider)
 		for i := m.GetArgumentCount() - 1; i >= 0; i-- {
 			ef.nextFrame.valueStack.push(ef.valueStack.pop())
 		}
-		ef.nextFrame.program = m.(*vmMethod).operations
-		ef.nextFrame.stringPool = m.(*vmMethod).GetStrings()
-		ef.nextFrame.run()
+		ef.nextFrame.program = m.operations
+		ef.nextFrame.stringPool = m.GetStrings()
+		if err := ef.nextFrame.run(); err != nil {
+			ef.nextFrame = nil
+			return err
+		}
+		if ef.nextFrame.valueStack.pos < m.GetReturnValueCount() {
+			have := ef.nextFrame.valueStack.pos
+			ef.nextFrame = nil
+			return fmt.Errorf("method %q on class %q returned %d values, expected %d", methodName, cls.name, have, m.GetReturnValueCount())
+		}
 		for i := 0; i < m.GetReturnValueCount(); i++ {
 			ef.valueStack.push(ef.nextFrame.valueStack.pop())
 		}
 		ef.nextFrame = nil
 	case *internalMethod:
+		if ef.valueStack.pos < m.GetArgumentCount() {
+			return fmt.Errorf("not enough arguments for method %q on class %q: need %d, have %d", methodName, cls.name, m.GetArgumentCount(), ef.valueStack.pos)
+		}
 		arguments := make([]Value, m.GetArgumentCount())
 		for i := m.GetArgumentCount() - 1; i >= 0; i-- {
 			arguments[i] = ef.valueStack.pop()
 		}
-		result := m.(*internalMethod).handle(arguments)
+		result := m.handle(arguments)
 		for _, r := range result {
 			ef.valueStack.push(r)
 		}
+	default:
+		return fmt.Errorf("unsupported method type %T for %q on class %q", m, methodName, cls.name)
 	}
+	return nil
 }
 
 func (ef *ExecutionFrame) PopValue() Value {
 	return ef.valueStack.pop()
 }
 
-func (ef *ExecutionFrame) run() {
+func (ef *ExecutionFrame) run() error {
 	for ef.programCounter < len(ef.program) {
-		ef.program[ef.programCounter].Execute(ef)
+		if err := ef.program[ef.programCounter].Execute(ef); err != nil {
+			return err
+		}
 		ef.programCounter++
 	}
+	return nil
 }
