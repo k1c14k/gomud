@@ -2,6 +2,7 @@ package config
 
 import (
 	"os"
+	"sync"
 
 	"github.com/sirupsen/logrus"
 	"gopkg.in/yaml.v3"
@@ -42,11 +43,17 @@ func loadConfigFromYamlString(yamlString string) *Config {
 	return &config
 }
 
-var config *Config = nil
-var configPath *string = nil
+var (
+	configMu   sync.Mutex
+	config     *Config = nil
+	configPath *string = nil
+)
 
 func SetConfigPath(path string) {
+	configMu.Lock()
+	defer configMu.Unlock()
 	configPath = &path
+	config = nil
 }
 
 func loadConfig() *Config {
@@ -70,6 +77,8 @@ func loadConfig() *Config {
 }
 
 func GetConfig() Config {
+	configMu.Lock()
+	defer configMu.Unlock()
 	if config == nil {
 		config = loadConfig()
 	}
@@ -84,9 +93,12 @@ var (
 )
 
 func SetOverrides(host *string, port *int, mudlib *string) {
+	configMu.Lock()
+	defer configMu.Unlock()
 	HostOverride = host
 	PortOverride = port
 	MudlibOverride = mudlib
+	config = nil
 }
 
 func applyOverrides(cfg *Config) {

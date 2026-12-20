@@ -87,3 +87,56 @@ func TestLexer(t *testing.T) {
 		})
 	}
 }
+
+func TestLexerPeekAndReadPastEOFDoNotPanic(t *testing.T) {
+	l := NewLexer("func test() {")
+	for {
+		tok := l.ReadNext()
+		if tok.Typ == EofToken {
+			break
+		}
+	}
+
+	peeked := l.PeekSome(2)
+	if len(peeked) != 2 || peeked[0].Typ != EofToken || peeked[1].Typ != EofToken {
+		t.Fatalf("expected two EofTokens past EOF, got %+v", peeked)
+	}
+}
+
+func TestLexerUnterminatedStringReturnsInvalidToken(t *testing.T) {
+	cases := []struct {
+		name  string
+		input string
+	}{
+		{name: "plain unterminated", input: `"unterminated`},
+		{name: "escaped quote at EOF", input: `"hello\"`},
+		{name: "trailing backslash at EOF", input: `"hello\`},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			l := NewLexer(tc.input)
+			tok := l.ReadNext()
+			if tok.Typ != InvalidToken {
+				t.Fatalf("expected InvalidToken for %q, got %v", tc.input, tok)
+			}
+			// Reading past InvalidToken must return EofToken without panicking.
+			eof := l.ReadNext()
+			if eof.Typ != EofToken {
+				t.Fatalf("expected EofToken after InvalidToken, got %v", eof)
+			}
+		})
+	}
+}
+
+func TestLexerEscapedBackslashBeforeClosingQuote(t *testing.T) {
+	l := NewLexer(`"hello\\"`)
+	tok := l.ReadNext()
+	if tok.Typ != StringToken || tok.GetRawValue() != `hello\\` {
+		t.Fatalf("expected StringToken with escaped backslash, got %v", tok)
+	}
+	eof := l.ReadNext()
+	if eof.Typ != EofToken {
+		t.Fatalf("expected EofToken after string, got %v", eof)
+	}
+}

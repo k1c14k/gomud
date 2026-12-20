@@ -3,9 +3,6 @@ package parser
 import (
 	"bytes"
 	"goMud/internal/gmsl/lexer"
-	"strconv"
-
-	"github.com/sirupsen/logrus"
 )
 
 type AstNode interface {
@@ -65,6 +62,7 @@ type StringLiteralExpression struct {
 
 type NumericLiteralExpression struct {
 	token *lexer.Token
+	value int
 }
 
 type MethodCallExpression struct {
@@ -462,9 +460,5 @@ func (n *NumericLiteralExpression) String() string {
 }
 
 func (n *NumericLiteralExpression) GetValue() int {
-	result, err := strconv.Atoi(n.token.GetRawValue())
-	if err != nil {
-		logrus.Panic("Error converting numeric literal to int", err)
-	}
-	return result
+	return n.value
 }
