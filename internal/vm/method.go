@@ -12,6 +12,7 @@ type Method interface {
 type vmMethod struct {
 	argumentCount    int
 	returnValueCount int
+	registerCount    int
 	operations       []Operation
 	strings          []string
 }
@@ -24,36 +25,33 @@ type internalMethod struct {
 	handle           MethodHandler
 }
 
-func (m *internalMethod) GetArgumentCount() int {
-	return m.argumentCount
-}
+func (m *internalMethod) GetArgumentCount() int    { return m.argumentCount }
+func (m *internalMethod) GetReturnValueCount() int { return m.returnValueCount }
 
-func (m *internalMethod) GetReturnValueCount() int {
-	return m.returnValueCount
-}
-
-func (m *vmMethod) GetArgumentCount() int {
-	return m.argumentCount
-}
-
-func (m *vmMethod) GetReturnValueCount() int {
-	return m.returnValueCount
-}
+func (m *vmMethod) GetArgumentCount() int    { return m.argumentCount }
+func (m *vmMethod) GetReturnValueCount() int { return m.returnValueCount }
 
 func NewMethodsFromAssembly(aOut *compiler.Assembly) map[string]Method {
 	result := make(map[string]Method)
-
 	for _, f := range aOut.GetFunctions() {
 		name, method := f.GetName(), NewMethodFromAssembly(f)
 		result[name] = method
-
 	}
-
 	return result
 }
 
 func NewMethodFromAssembly(f compiler.FunctionInfo) Method {
-	result := &vmMethod{argumentCount: f.GetArgumentCount(), returnValueCount: f.GetReturnValueCount(), strings: f.GetStrings(), operations: make([]Operation, 0)}
+	regCount := f.GetRegisterCount()
+	if regCount < 20 {
+		regCount = 20
+	}
+	result := &vmMethod{
+		argumentCount:    f.GetArgumentCount(),
+		returnValueCount: f.GetReturnValueCount(),
+		registerCount:    regCount,
+		strings:          f.GetStrings(),
+		operations:       make([]Operation, 0),
+	}
 	labelPos := make(map[string]int)
 	posRequestingLabel := make(map[int]string)
 
@@ -76,8 +74,40 @@ func NewMethodFromAssembly(f compiler.FunctionInfo) Method {
 			result.addOperation(&ModOperation{})
 		case compiler.OpCmp:
 			result.addOperation(&EqualOperation{})
+		case compiler.OpNeq:
+			result.addOperation(&NotEqualOperation{})
+		case compiler.OpLt:
+			result.addOperation(&CompareOperation{op: "<"})
+		case compiler.OpLte:
+			result.addOperation(&CompareOperation{op: "<="})
+		case compiler.OpGt:
+			result.addOperation(&CompareOperation{op: ">"})
+		case compiler.OpGte:
+			result.addOperation(&CompareOperation{op: ">="})
+		case compiler.OpBitOr:
+			result.addOperation(&BitOrOperation{})
+		case compiler.OpBitAnd:
+			result.addOperation(&BitAndOperation{})
+		case compiler.OpNot:
+			result.addOperation(&NotOperation{})
+		case compiler.OpNeg:
+			result.addOperation(&NegOperation{})
 		case compiler.OpCall:
-			result.addOperation(&MethodCallOperation{})
+			argCount := -1
+			if e.HasArgument() {
+				argCount = e.GetArgument()
+			}
+			result.addOperation(&MethodCallOperation{argCount: argCount, discardResult: false})
+		case compiler.OpCallVoid:
+			argCount := -1
+			if e.HasArgument() {
+				argCount = e.GetArgument()
+			}
+			result.addOperation(&MethodCallOperation{argCount: argCount, discardResult: true})
+		case compiler.OpCallBuiltin:
+			result.addOperation(&CallBuiltinOperation{argCount: e.GetArgument(), discardResult: false})
+		case compiler.OpCallBuiltinVoid:
+			result.addOperation(&CallBuiltinOperation{argCount: e.GetArgument(), discardResult: true})
 		case compiler.OpPushContext:
 			result.addOperation(&PushContextOperation{contextNameIndex: e.GetArgument()})
 		case compiler.OpPopToRegister:
@@ -85,6 +115,9 @@ func NewMethodFromAssembly(f compiler.FunctionInfo) Method {
 		case compiler.OpJumpIfFalse:
 			posRequestingLabel[len(result.operations)] = *e.GetTargetLabel()
 			result.addOperation(&JumpIfFalseOperation{})
+		case compiler.OpJumpIfTrue:
+			posRequestingLabel[len(result.operations)] = *e.GetTargetLabel()
+			result.addOperation(&JumpIfTrueOperation{})
 		case compiler.OpJump:
 			posRequestingLabel[len(result.operations)] = *e.GetTargetLabel()
 			result.addOperation(&JumpOperation{})
@@ -94,19 +127,40 @@ func NewMethodFromAssembly(f compiler.FunctionInfo) Method {
 			result.addOperation(&PushStringOperation{index: e.GetArgument()})
 		case compiler.OpPushNumber:
 			result.addOperation(&PushNumberOperation{value: e.GetArgument()})
+		case compiler.OpPushBool:
+			result.addOperation(&PushBoolOperation{value: e.GetArgument() != 0})
+		case compiler.OpPushNil:
+			result.addOperation(&PushNilOperation{})
+		case compiler.OpPop:
+			result.addOperation(&PopOperation{})
+		case compiler.OpDup:
+			result.addOperation(&DupOperation{})
+		case compiler.OpMakeArray:
+			result.addOperation(&MakeArrayOperation{count: e.GetArgument()})
+		case compiler.OpMakeMap:
+			result.addOperation(&MakeMapOperation{count: e.GetArgument()})
+		case compiler.OpIndexGet:
+			result.addOperation(&IndexGetOperation{})
+		case compiler.OpIndexSet:
+			result.addOperation(&IndexSetOperation{})
+		case compiler.OpLoadField:
+			result.addOperation(&LoadFieldOperation{nameIndex: e.GetArgument()})
+		case compiler.OpStoreField:
+			result.addOperation(&StoreFieldOperation{nameIndex: e.GetArgument()})
 		case compiler.OpNoOp:
-			// Do nothing
+			// Label already recorded at current length
 		}
 	}
 
 	for pos, label := range posRequestingLabel {
-		switch result.operations[pos].(type) {
+		switch op := result.operations[pos].(type) {
 		case *JumpIfFalseOperation:
-			result.operations[pos].(*JumpIfFalseOperation).target = labelPos[label]
+			op.target = labelPos[label]
+		case *JumpIfTrueOperation:
+			op.target = labelPos[label]
 		case *JumpOperation:
-			result.operations[pos].(*JumpOperation).target = labelPos[label]
+			op.target = labelPos[label]
 		}
-
 	}
 
 	return result

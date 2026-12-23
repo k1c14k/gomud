@@ -28,3 +28,11 @@ func (e *ParseError) Error() string {
 func (e *ParseError) Unwrap() error {
 	return e.Err
 }
+
+func newParseError(tok *lexer.Token, msg string) *ParseError {
+	return &ParseError{Message: msg, Token: tok}
+}
+
+func newParseErrorWrap(tok *lexer.Token, msg string, err error) *ParseError {
+	return &ParseError{Message: msg, Token: tok, Err: err}
+}

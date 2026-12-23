@@ -24,7 +24,10 @@ func compileFile(source string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("error parsing file: %w", err)
 	}
-	aout := compiler.NewCompiler(ast).Compile()
+	aout, err := compiler.NewCompiler(ast).CompileWithError()
+	if err != nil {
+		return "", fmt.Errorf("error compiling file: %w", err)
+	}
 	return fmt.Sprint(aout), nil
 }
 

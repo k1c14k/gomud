@@ -15,8 +15,13 @@ import (
 )
 
 type Class struct {
-	name    string
-	methods map[string]Method
+	name          string
+	methods       map[string]Method
+	hasInitFields bool
+}
+
+func (c *Class) GetName() string {
+	return c.name
 }
 
 func (c *Class) GetMethod(name string) Method {
@@ -42,9 +47,19 @@ func newClassFromPath(mudlibPath string, name string) (*Class, error) {
 	if err != nil {
 		return nil, fmt.Errorf("error parsing class %q (%s): %w", name, path, err)
 	}
-	aOut := compiler.NewCompiler(ast).Compile()
+	aOut, err := compiler.NewCompiler(ast).CompileWithError()
+	if err != nil {
+		return nil, fmt.Errorf("error compiling class %q (%s): %w", name, path, err)
+	}
 
-	return &Class{name: name, methods: NewMethodsFromAssembly(aOut)}, nil
+	methods := NewMethodsFromAssembly(aOut)
+	_, hasInitFields := methods["__init_fields__"]
+
+	return &Class{
+		name:          name,
+		methods:       methods,
+		hasInitFields: hasInitFields,
+	}, nil
 }
 
 func NewEmptyClass(name string) *Class {
@@ -52,8 +67,20 @@ func NewEmptyClass(name string) *Class {
 }
 
 func (c *Class) RegisterInternalMethod(name string, argumentCount int, returnValueCount int, handle MethodHandler) {
-	c.methods[name] = &internalMethod{argumentCount, returnValueCount, handle}
+	c.methods[name] = &internalMethod{
+		argumentCount:    argumentCount,
+		returnValueCount: returnValueCount,
+		handle:           handle,
+	}
+}
 
+// RegisterVariadicMethod registers an internal method that accepts any number of arguments.
+func (c *Class) RegisterVariadicMethod(name string, returnValueCount int, handle MethodHandler) {
+	c.methods[name] = &internalMethod{
+		argumentCount:    -1,
+		returnValueCount: returnValueCount,
+		handle:           handle,
+	}
 }
 
 func (c *Class) String() string {

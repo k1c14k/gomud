@@ -3,889 +3,829 @@ package parser
 import (
 	"fmt"
 	"goMud/internal/gmsl/lexer"
-
-	"github.com/sirupsen/logrus"
+	"strconv"
 )
 
-type ParseState int
-
-const (
-	StateClass ParseState = iota
-	StateClassBody
-	StateImportDecl
-	StateImportDeclList
-	StateFuncDecl
-	StateFuncDeclArgs
-	StateFuncDeclReturn
-	StateStatements
-	StateStatementsLoop
-	StateStatement
-	StateIfStatement
-	StateIfStatementBody
-	StateIfStatementElse
-	StateVariableDeclStmt
-	StateVariableAssignStmt
-	StateVariableCreateAssignStmt
-	StateReturnStmt
-	StateExpressionStmt
-	StateExpression
-	StateExpressionLoop
-	StateMethodCall
-	StateMethodCallArgs
-)
-
-type Frame struct {
-	State ParseState
-	Token *lexer.Token
-
-	// Context trackers
-	Class           *Class
-	FuncDecl        *FunctionDeclaration
-	IfStmt          *IfStatement
-	MethodCall      *MethodCallExpression
-	ExprTree        *ExpressionTree
-	VarDecl         *VariableDeclarationStatement
-	VarAssign       *VariableAssignmentStatement
-	VarCreateAssign *VariableCreateAndAssignStatement
-	ReturnStmt      *ReturnStatement
-
-	// Aggregators
-	Stmts   []Statement
-	Exprs   []Expression
-	Args    []ArgumentDeclaration
-	Imports []Identifier
-
-	// Temporaries
-	Identifier *Identifier
-	Type       *Type
-}
-
-// Parser processes a stream of lexer tokens into an Abstract Syntax Tree (AST).
+// Parser translates a stream of lexical tokens into a GMSL AST using recursive descent and Pratt expression parsing.
 type Parser struct {
-	lexer     *lexer.Lexer
-	stack     []*Frame
-	nodeStack []AstNode
+	l *lexer.Lexer
 }
 
-// NewParser creates a new Parser with the provided Lexer instance.
+// NewParser creates a new Parser reading from the provided Lexer.
 func NewParser(l *lexer.Lexer) *Parser {
-	return &Parser{
-		lexer:     l,
-		stack:     make([]*Frame, 0),
-		nodeStack: make([]AstNode, 0),
+	return &Parser{l: l}
+}
+
+func (p *Parser) peek() *lexer.Token {
+	return p.l.Peek()
+}
+
+func (p *Parser) peek2() *lexer.Token {
+	toks := p.l.PeekSome(2)
+	if len(toks) < 2 {
+		return &lexer.Token{Typ: lexer.EofToken}
+	}
+	return toks[1]
+}
+
+func (p *Parser) next() *lexer.Token {
+	return p.l.ReadNext()
+}
+
+func (p *Parser) expect(typ lexer.TokenType) (*lexer.Token, error) {
+	tok := p.peek()
+	if tok.Typ != typ {
+		return nil, newParseError(tok, fmt.Sprintf("expected %s, got %s", typ, tok))
+	}
+	return p.next(), nil
+}
+
+// Parse constructs the root Class AST from the lexer stream. Never panics on invalid input.
+func (p *Parser) Parse() (*Class, error) {
+	if p == nil || p.l == nil {
+		return nil, newParseError(nil, "lexer is nil")
+	}
+
+	cls := &Class{}
+	for {
+		tok := p.peek()
+		switch tok.Typ {
+		case lexer.EofToken:
+			return cls, nil
+		case lexer.ImportToken:
+			imp, err := p.parseImport()
+			if err != nil {
+				return nil, err
+			}
+			cls.Imports = append(cls.Imports, imp)
+		case lexer.VarToken:
+			field, err := p.parseFieldDeclaration()
+			if err != nil {
+				return nil, err
+			}
+			cls.Fields = append(cls.Fields, field)
+		case lexer.FuncToken:
+			fn, err := p.parseFunctionDeclaration()
+			if err != nil {
+				return nil, err
+			}
+			cls.Functions = append(cls.Functions, fn)
+		case lexer.SemicolonToken:
+			p.next()
+		default:
+			return nil, newParseError(tok, fmt.Sprintf("unexpected token at top-level: %s", tok))
+		}
 	}
 }
 
-func (p *Parser) push(f *Frame) {
-	p.stack = append(p.stack, f)
+func (p *Parser) parseImport() (ImportDeclaration, error) {
+	impTok := p.next() // consume 'import'
+	tok := p.peek()
+	switch tok.Typ {
+	case lexer.StringToken:
+		strTok := p.next()
+		val, err := strTok.GetValueString()
+		if err != nil {
+			return nil, newParseErrorWrap(strTok, "error reading import string", err)
+		}
+		return &SingleImportDeclaration{
+			token: impTok,
+			Name:  Identifier{token: strTok, Value: val},
+		}, nil
+	case lexer.OpenParenToken:
+		p.next() // consume '('
+		var imports []Identifier
+		for {
+			cur := p.peek()
+			if cur.Typ == lexer.CloseParenToken {
+				p.next()
+				return &ImportDeclarationList{
+					token:   impTok,
+					Imports: imports,
+				}, nil
+			}
+			if cur.Typ == lexer.EofToken {
+				return nil, newParseError(cur, "expected CloseParenToken in import list, got EOF")
+			}
+			if cur.Typ != lexer.StringToken {
+				return nil, newParseError(cur, fmt.Sprintf("expected string value in import list, got %s", cur))
+			}
+			strTok := p.next()
+			val, err := strTok.GetValueString()
+			if err != nil {
+				return nil, newParseErrorWrap(strTok, "error reading import string", err)
+			}
+			imports = append(imports, Identifier{token: strTok, Value: val})
+		}
+	default:
+		return nil, newParseError(tok, fmt.Sprintf("unexpected token after import: %s", tok))
+	}
 }
 
-func (p *Parser) pop() *Frame {
-	if len(p.stack) == 0 {
-		return nil
+func (p *Parser) parseFieldDeclaration() (FieldDeclaration, error) {
+	varTok := p.next() // consume 'var'
+	nameTok := p.peek()
+	if nameTok.Typ != lexer.IdentifierToken {
+		return FieldDeclaration{}, newParseError(nameTok, fmt.Sprintf("expected identifier after var, got %s", nameTok))
 	}
-	f := p.stack[len(p.stack)-1]
-	p.stack = p.stack[:len(p.stack)-1]
-	return f
+	p.next()
+
+	field := FieldDeclaration{
+		token: varTok,
+		Name:  Identifier{token: nameTok, Value: nameTok.GetRawValue()},
+	}
+
+	if p.peek().Typ == lexer.TypeToken {
+		tTok := p.next()
+		field.Typ = Type{token: tTok, Name: tTok.GetRawValue()}
+	}
+
+	if p.peek().Typ == lexer.AssignToken {
+		p.next()
+		expr, err := p.parseExpression(0)
+		if err != nil {
+			return FieldDeclaration{}, err
+		}
+		field.Value = expr
+	} else if field.Typ.Name == "" {
+		tok := p.peek()
+		return FieldDeclaration{}, newParseError(tok, fmt.Sprintf("expected type or initializer after var %s, got %s", field.Name.Value, tok))
+	}
+
+	return field, nil
 }
 
-func (p *Parser) pushNode(n AstNode) {
-	p.nodeStack = append(p.nodeStack, n)
+func (p *Parser) parseFunctionDeclaration() (FunctionDeclaration, error) {
+	funcTok := p.next() // consume 'func'
+	nameTok := p.peek()
+	if nameTok.Typ != lexer.IdentifierToken {
+		return FunctionDeclaration{}, newParseError(nameTok, fmt.Sprintf("expected identifier for function name, got %s", nameTok))
+	}
+	p.next()
+
+	if _, err := p.expect(lexer.OpenParenToken); err != nil {
+		return FunctionDeclaration{}, err
+	}
+
+	var args []ArgumentDeclaration
+	for {
+		cur := p.peek()
+		if cur.Typ == lexer.CloseParenToken {
+			p.next()
+			break
+		}
+		if cur.Typ == lexer.EofToken {
+			return FunctionDeclaration{}, newParseError(cur, "expected CloseParenToken in function arguments, got EOF")
+		}
+		if cur.Typ != lexer.IdentifierToken {
+			return FunctionDeclaration{}, newParseError(cur, fmt.Sprintf("expected identifier for argument name, got %s", cur))
+		}
+		argNameTok := p.next()
+		argTypeTok := p.peek()
+		if argTypeTok.Typ != lexer.TypeToken {
+			return FunctionDeclaration{}, newParseError(argTypeTok, fmt.Sprintf("expected type for argument %s, got %s", argNameTok.GetRawValue(), argTypeTok))
+		}
+		p.next()
+		args = append(args, ArgumentDeclaration{
+			token: argNameTok,
+			Name:  Identifier{token: argNameTok, Value: argNameTok.GetRawValue()},
+			Typ:   Type{token: argTypeTok, Name: argTypeTok.GetRawValue()},
+		})
+		// Optional comma between arguments (backward-compatible with space-separated args)
+		if p.peek().Typ == lexer.CommaToken {
+			p.next()
+		}
+	}
+
+	var returnTypes []Type
+	if p.peek().Typ == lexer.TypeToken {
+		rtTok := p.next()
+		returnTypes = append(returnTypes, Type{token: rtTok, Name: rtTok.GetRawValue()})
+	} else if p.peek().Typ != lexer.OpenBraceToken {
+		tok := p.peek()
+		return FunctionDeclaration{}, newParseError(tok, fmt.Sprintf("unexpected token after function signature: %s", tok))
+	}
+
+	stmts, err := p.parseBlock()
+	if err != nil {
+		return FunctionDeclaration{}, err
+	}
+
+	return FunctionDeclaration{
+		token:       funcTok,
+		Name:        Identifier{token: nameTok, Value: nameTok.GetRawValue()},
+		Arguments:   args,
+		ReturnTypes: returnTypes,
+		Statements:  stmts,
+	}, nil
 }
 
-func (p *Parser) popNode() AstNode {
-	if len(p.nodeStack) == 0 {
-		return nil
+func (p *Parser) parseBlock() ([]Statement, error) {
+	if _, err := p.expect(lexer.OpenBraceToken); err != nil {
+		return nil, err
 	}
-	n := p.nodeStack[len(p.nodeStack)-1]
-	p.nodeStack = p.nodeStack[:len(p.nodeStack)-1]
-	return n
+	var stmts []Statement
+	for {
+		cur := p.peek()
+		if cur.Typ == lexer.CloseBraceToken {
+			p.next()
+			return stmts, nil
+		}
+		if cur.Typ == lexer.EofToken {
+			return nil, newParseError(cur, "expected CloseBraceToken, got EOF")
+		}
+		if cur.Typ == lexer.SemicolonToken {
+			p.next()
+			continue
+		}
+		stmt, err := p.parseStatement()
+		if err != nil {
+			return nil, err
+		}
+		stmts = append(stmts, stmt)
+	}
 }
 
-func (p *Parser) popExpression() (Expression, error) {
-	node := p.popNode()
-	if node == nil {
-		return nil, &ParseError{Message: "expected expression on node stack, but stack is empty"}
+func (p *Parser) parseStatement() (Statement, error) {
+	tok := p.peek()
+	switch tok.Typ {
+	case lexer.VarToken:
+		return p.parseVarStatement()
+	case lexer.IfToken:
+		return p.parseIfStatement()
+	case lexer.WhileToken:
+		return p.parseWhileStatement()
+	case lexer.ForToken:
+		return p.parseForStatement()
+	case lexer.BreakToken:
+		t := p.next()
+		return &BreakStatement{token: t}, nil
+	case lexer.ContinueToken:
+		t := p.next()
+		return &ContinueStatement{token: t}, nil
+	case lexer.ReturnToken:
+		return p.parseReturnStatement()
+	case lexer.ContextToken:
+		nextTok := p.peek2()
+		if nextTok.Typ == lexer.AssignToken || nextTok.Typ == lexer.CreateAndAssignToken ||
+			nextTok.Typ == lexer.PlusAssignToken || nextTok.Typ == lexer.MinusAssignToken {
+			return nil, newParseError(tok, fmt.Sprintf("expected IdentifierToken on left side of assignment, got %s", tok))
+		}
+		return p.parseExpressionOrAssignStatement()
+	case lexer.IdentifierToken:
+		return p.parseIdentifierStatement()
+	default:
+		return nil, newParseError(tok, fmt.Sprintf("unexpected token starting statement: %s", tok))
 	}
-	expr, ok := node.(Expression)
-	if !ok {
-		return nil, &ParseError{Message: fmt.Sprintf("expected expression node, got %T", node)}
-	}
-	return expr, nil
 }
 
-func (p *Parser) popStatement() (Statement, error) {
-	node := p.popNode()
-	if node == nil {
-		return nil, &ParseError{Message: "expected statement on node stack, but stack is empty"}
+func (p *Parser) parseVarStatement() (Statement, error) {
+	varTok := p.next()
+	nameTok := p.peek()
+	if nameTok.Typ != lexer.IdentifierToken {
+		return nil, newParseError(nameTok, fmt.Sprintf("expected identifier after var, got %s", nameTok))
 	}
-	stmt, ok := node.(Statement)
-	if !ok {
-		return nil, &ParseError{Message: fmt.Sprintf("expected statement node, got %T", node)}
+	p.next()
+
+	stmt := &VariableDeclarationStatement{
+		token: varTok,
+		name:  Identifier{token: nameTok, Value: nameTok.GetRawValue()},
 	}
+
+	if p.peek().Typ == lexer.TypeToken {
+		tTok := p.next()
+		stmt.typ = Type{token: tTok, Name: tTok.GetRawValue()}
+	}
+
+	if p.peek().Typ == lexer.AssignToken {
+		p.next()
+		val, err := p.parseExpression(0)
+		if err != nil {
+			return nil, err
+		}
+		stmt.value = val
+	} else if stmt.typ.Name == "" {
+		tok := p.peek()
+		return nil, newParseError(tok, fmt.Sprintf("expected type after var %s, got %s", stmt.name.Value, tok))
+	}
+
 	return stmt, nil
 }
 
-func (p *Parser) unexpectedToken(token *lexer.Token) error {
-	return &ParseError{
-		Message: "unexpected token",
-		Token:   token,
-	}
-}
+func (p *Parser) parseIdentifierStatement() (Statement, error) {
+	tok := p.peek()
+	nextTok := p.peek2()
 
-func (p *Parser) unexpectedTokenExpected(expected lexer.TokenType, actual *lexer.Token) error {
-	if actual == nil || actual.Typ != expected {
-		return &ParseError{
-			Message: fmt.Sprintf("expected %s", expected.String()),
-			Token:   actual,
+	switch nextTok.Typ {
+	case lexer.CreateAndAssignToken:
+		nameTok := p.next()
+		opTok := p.next()
+		val, err := p.parseExpression(0)
+		if err != nil {
+			return nil, err
 		}
-	}
-	return nil
-}
-
-func (p *Parser) expect(expected lexer.TokenType, name string) (*lexer.Token, error) {
-	read := p.lexer.ReadNext()
-	if read == nil || expected != read.Typ {
-		return nil, &ParseError{
-			Message: fmt.Sprintf("expected %s", name),
-			Token:   read,
+		return &VariableCreateAndAssignStatement{
+			token: opTok,
+			name:  Identifier{token: nameTok, Value: nameTok.GetRawValue()},
+			value: val,
+		}, nil
+	case lexer.AssignToken:
+		nameTok := p.next()
+		opTok := p.next()
+		val, err := p.parseExpression(0)
+		if err != nil {
+			return nil, err
 		}
-	}
-	return read, nil
-}
-
-func (p *Parser) parseIdentifier() (*Identifier, error) {
-	logrus.Debug("Parsing identifier")
-	token := p.lexer.ReadNext()
-	if token == nil || (token.Typ != lexer.IdentifierToken && token.Typ != lexer.ContextToken) {
-		return nil, &ParseError{
-			Message: "expected identifier",
-			Token:   token,
+		return &VariableAssignmentStatement{
+			token: opTok,
+			name:  Identifier{token: nameTok, Value: nameTok.GetRawValue()},
+			value: val,
+		}, nil
+	case lexer.PlusAssignToken, lexer.MinusAssignToken:
+		nameTok := p.next()
+		opTok := p.next()
+		rhs, err := p.parseExpression(0)
+		if err != nil {
+			return nil, err
 		}
-	}
-	return newIdentifier(token), nil
-}
-
-func (p *Parser) parseStringValue() (*Identifier, error) {
-	logrus.Debug("Parsing string value")
-	token := p.lexer.ReadNext()
-	if token == nil || token.Typ != lexer.StringToken {
-		return nil, &ParseError{
-			Message: "expected string value",
-			Token:   token,
+		binTok := &lexer.Token{Typ: lexer.AddToken, Line: opTok.Line, Col: opTok.Col}
+		if opTok.Typ == lexer.MinusAssignToken {
+			binTok = &lexer.Token{Typ: lexer.SubtractToken, Line: opTok.Line, Col: opTok.Col}
 		}
-	}
-	return newIdentifier(token), nil
-}
-
-func (p *Parser) parseType() (*Type, error) {
-	logrus.Debug("Parsing type")
-	token := p.lexer.ReadNext()
-	if token == nil || token.Typ != lexer.TypeToken {
-		return nil, &ParseError{
-			Message: "expected type",
-			Token:   token,
+		// Construct rawValue via a tiny helper by lexing "+" or "-"
+		if opTok.Typ == lexer.PlusAssignToken {
+			binTok = lexer.NewLexer("+").ReadNext()
+		} else {
+			binTok = lexer.NewLexer("-").ReadNext()
 		}
+		lhs := &IdentifierExpression{
+			token:      nameTok,
+			Identifier: Identifier{token: nameTok, Value: nameTok.GetRawValue()},
+		}
+		return &VariableAssignmentStatement{
+			token: opTok,
+			name:  Identifier{token: nameTok, Value: nameTok.GetRawValue()},
+			value: &BinaryExpression{token: binTok, Left: lhs, Right: rhs},
+		}, nil
+	case lexer.MethodCallToken, lexer.OpenParenToken, lexer.OpenBracketToken:
+		return p.parseExpressionOrAssignStatement()
+	default:
+		return nil, newParseError(nextTok, fmt.Sprintf("unexpected token after identifier %s: %s", tok.GetRawValue(), nextTok))
 	}
-	return newType(token), nil
 }
 
-// Parse orchestrates the state machine loop to consume tokens and construct the Class AST node.
-func (p *Parser) Parse() (*Class, error) {
-	if p.lexer == nil {
-		return nil, &ParseError{Message: "lexer is nil"}
+func (p *Parser) parseExpressionOrAssignStatement() (Statement, error) {
+	startTok := p.peek()
+	expr, err := p.parseExpression(0)
+	if err != nil {
+		return nil, err
 	}
 
-	p.stack = p.stack[:0]
-	p.nodeStack = p.nodeStack[:0]
-	p.push(&Frame{State: StateClass})
+	// Support index assignment: arr[i] = expr or m["k"] = expr
+	if idxExpr, ok := expr.(*IndexExpression); ok && p.peek().Typ == lexer.AssignToken {
+		opTok := p.next()
+		val, err := p.parseExpression(0)
+		if err != nil {
+			return nil, err
+		}
+		return &IndexAssignmentStatement{
+			token:  opTok,
+			Target: idxExpr.Target,
+			Index:  idxExpr.Index,
+			Value:  val,
+		}, nil
+	}
 
-	var resultClass *Class
+	switch expr.(type) {
+	case *MethodCallExpression, *CallExpression:
+		return &ExpressionStatement{
+			token:           startTok,
+			ExpressionValue: expr,
+		}, nil
+	default:
+		return nil, newParseError(startTok, fmt.Sprintf("unexpected token in statement expression: %s", startTok))
+	}
+}
 
-	for len(p.stack) > 0 {
-		frame := p.pop()
-		var err error
-
-		switch frame.State {
-		case StateClass:
-			p.handleStateClass(frame)
-		case StateClassBody:
-			var c *Class
-			c, err = p.handleStateClassBody(frame)
-			if c != nil {
-				resultClass = c
+func (p *Parser) parseIfStatement() (Statement, error) {
+	ifTok := p.next() // consume 'if'
+	cond, err := p.parseExpression(0)
+	if err != nil {
+		return nil, err
+	}
+	thenStmts, err := p.parseBlock()
+	if err != nil {
+		return nil, err
+	}
+	var elseStmts []Statement
+	if p.peek().Typ == lexer.ElseToken {
+		p.next() // consume 'else'
+		if p.peek().Typ == lexer.IfToken {
+			elseIfStmt, err := p.parseIfStatement()
+			if err != nil {
+				return nil, err
 			}
-		case StateImportDecl:
-			err = p.handleStateImportDecl(frame)
-		case StateImportDeclList:
-			err = p.handleStateImportDeclList(frame)
-		case StateFuncDecl:
-			err = p.handleStateFuncDecl(frame)
-		case StateFuncDeclArgs:
-			err = p.handleStateFuncDeclArgs(frame)
-		case StateFuncDeclReturn:
-			err = p.handleStateFuncDeclReturn(frame)
-		case StateStatements:
-			err = p.handleStateStatements(frame)
-		case StateStatementsLoop:
-			err = p.handleStateStatementsLoop(frame)
-		case StateStatement:
-			err = p.handleStateStatement(frame)
-		case StateVariableDeclStmt:
-			err = p.handleStateVariableDeclStmt(frame)
-		case StateVariableAssignStmt:
-			err = p.handleStateVariableAssignStmt(frame)
-		case StateVariableCreateAssignStmt:
-			err = p.handleStateVariableCreateAssignStmt(frame)
-		case StateExpressionStmt:
-			err = p.handleStateExpressionStmt(frame)
-		case StateIfStatement:
-			err = p.handleStateIfStatement(frame)
-		case StateReturnStmt:
-			err = p.handleStateReturnStmt(frame)
-		case StateExpression:
-			err = p.handleStateExpression(frame)
-		case StateExpressionLoop:
-			err = p.handleStateExpressionLoop(frame)
-		case StateMethodCall:
-			err = p.handleStateMethodCall(frame)
-		case StateMethodCallArgs:
-			err = p.handleStateMethodCallArgs(frame)
-		default:
-			err = &ParseError{Message: fmt.Sprintf("unknown parser state: %d", frame.State)}
+			elseStmts = []Statement{elseIfStmt}
+		} else {
+			elseStmts, err = p.parseBlock()
+			if err != nil {
+				return nil, err
+			}
 		}
+	}
+	return &IfStatement{
+		token:          ifTok,
+		Condition:      cond,
+		Statements:     thenStmts,
+		ElseStatements: elseStmts,
+	}, nil
+}
 
+func (p *Parser) parseWhileStatement() (Statement, error) {
+	whileTok := p.next() // consume 'while'
+	cond, err := p.parseExpression(0)
+	if err != nil {
+		return nil, err
+	}
+	stmts, err := p.parseBlock()
+	if err != nil {
+		return nil, err
+	}
+	return &WhileStatement{
+		token:      whileTok,
+		Condition:  cond,
+		Statements: stmts,
+	}, nil
+}
+
+func (p *Parser) parseForStatement() (Statement, error) {
+	forTok := p.next() // consume 'for'
+
+	// Infinite loop: for { ... }
+	if p.peek().Typ == lexer.OpenBraceToken {
+		stmts, err := p.parseBlock()
+		if err != nil {
+			return nil, err
+		}
+		return &ForStatement{token: forTok, Statements: stmts}, nil
+	}
+
+	// Check if 3-clause for: for init; cond; post { ... }
+	// Distinguish by looking for assignment/var after first token, or leading ';'
+	var initStmt Statement
+	var cond Expression
+	var postStmt Statement
+
+	isThreeClause := p.peek().Typ == lexer.SemicolonToken ||
+		p.peek().Typ == lexer.VarToken ||
+		(p.peek().Typ == lexer.IdentifierToken &&
+			(p.peek2().Typ == lexer.CreateAndAssignToken ||
+				p.peek2().Typ == lexer.AssignToken ||
+				p.peek2().Typ == lexer.PlusAssignToken ||
+				p.peek2().Typ == lexer.MinusAssignToken))
+
+	if isThreeClause {
+		if p.peek().Typ != lexer.SemicolonToken {
+			var err error
+			initStmt, err = p.parseStatement()
+			if err != nil {
+				return nil, err
+			}
+		}
+		if _, err := p.expect(lexer.SemicolonToken); err != nil {
+			return nil, err
+		}
+		if p.peek().Typ != lexer.SemicolonToken {
+			var err error
+			cond, err = p.parseExpression(0)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if _, err := p.expect(lexer.SemicolonToken); err != nil {
+			return nil, err
+		}
+		if p.peek().Typ != lexer.OpenBraceToken {
+			var err error
+			postStmt, err = p.parseStatement()
+			if err != nil {
+				return nil, err
+			}
+		}
+	} else {
+		var err error
+		cond, err = p.parseExpression(0)
 		if err != nil {
 			return nil, err
 		}
 	}
 
-	return resultClass, nil
-}
-
-func (p *Parser) handleStateClass(frame *Frame) {
-	logrus.Debug("Parsing class")
-	token := p.lexer.Peek()
-	frame.Class = newClass(token)
-	frame.State = StateClassBody
-	p.push(frame)
-}
-
-func (p *Parser) handleStateClassBody(frame *Frame) (*Class, error) {
-	for len(p.nodeStack) > 0 {
-		node := p.popNode()
-		switch n := node.(type) {
-		case *FunctionDeclaration:
-			frame.Class.Functions = append(frame.Class.Functions, *n)
-		case *SingleImportDeclaration:
-			frame.Class.Imports = append(frame.Class.Imports, n)
-		case *ImportDeclarationList:
-			frame.Class.Imports = append(frame.Class.Imports, n)
-		default:
-			return nil, &ParseError{Message: fmt.Sprintf("unexpected node in class body: %T", n)}
-		}
+	stmts, err := p.parseBlock()
+	if err != nil {
+		return nil, err
 	}
+	return &ForStatement{
+		token:      forTok,
+		Init:       initStmt,
+		Condition:  cond,
+		Post:       postStmt,
+		Statements: stmts,
+	}, nil
+}
 
-	peeked := p.lexer.Peek()
-	switch peeked.Typ {
-	case lexer.ImportToken:
-		p.push(frame)
-		p.push(&Frame{State: StateImportDecl})
-	case lexer.FuncToken:
-		p.push(frame)
-		p.push(&Frame{State: StateFuncDecl})
-	case lexer.EofToken:
-		return frame.Class, nil
+func (p *Parser) parseReturnStatement() (Statement, error) {
+	retTok := p.next() // consume 'return'
+	next := p.peek()
+	// Bare return if followed by '}', ';', EOF, or a token on a subsequent line
+	if next.Typ == lexer.CloseBraceToken || next.Typ == lexer.SemicolonToken || next.Typ == lexer.EofToken ||
+		(retTok.Line > 0 && next.Line > retTok.Line) {
+		return &ReturnStatement{token: retTok, value: nil}, nil
+	}
+	val, err := p.parseExpression(0)
+	if err != nil {
+		return nil, err
+	}
+	return &ReturnStatement{token: retTok, value: val}, nil
+}
+
+// Operator precedence table (higher binds tighter).
+func binaryPrecedence(typ lexer.TokenType) int {
+	switch typ {
+	case lexer.OrToken:
+		return 10
+	case lexer.AndToken:
+		return 20
+	case lexer.BitOrToken:
+		return 30
+	case lexer.BitAndToken:
+		return 40
+	case lexer.EqualToken, lexer.NotEqualToken:
+		return 50
+	case lexer.LessToken, lexer.LessEqualToken, lexer.GreaterToken, lexer.GreaterEqualToken:
+		return 60
+	case lexer.AddToken, lexer.SubtractToken:
+		return 70
+	case lexer.MultiplyToken, lexer.DivideToken, lexer.ModuloToken:
+		return 80
 	default:
-		return nil, p.unexpectedToken(peeked)
+		return 0
 	}
-	return nil, nil
 }
 
-func (p *Parser) handleStateImportDecl(frame *Frame) error {
-	logrus.Debug("Parsing import declarations")
-	token := p.lexer.Peek()
-	if token.Typ == lexer.ImportToken {
-		logrus.Debug("Parsing import declaration")
-		tokens := p.lexer.PeekSome(2)
-		if len(tokens) < 2 {
-			return &ParseError{Message: "expected import declaration", Token: token}
+func (p *Parser) parseExpression(minPrec int) (Expression, error) {
+	left, err := p.parseUnary()
+	if err != nil {
+		return nil, err
+	}
+
+	for {
+		op := p.peek()
+		prec := binaryPrecedence(op.Typ)
+		if prec == 0 || prec <= minPrec {
+			break
 		}
-		switch tokens[1].Typ {
-		case lexer.StringToken:
-			logrus.Debug("Parsing single import declaration")
-			t2 := p.lexer.ReadNext()
-			name, err := p.parseStringValue()
-			if err != nil {
-				return err
-			}
-			p.pushNode(newSingleImportDeclaration(name, t2))
-		case lexer.OpenParenToken:
-			logrus.Debug("Parsing import declaration list")
-			t2 := p.lexer.ReadNext()
-			skip := p.lexer.ReadNext()
-			if err := p.unexpectedTokenExpected(lexer.OpenParenToken, skip); err != nil {
-				return err
-			}
-			newFrame := &Frame{State: StateImportDeclList, Token: t2}
-			p.push(newFrame)
-		default:
-			return p.unexpectedToken(tokens[1])
-		}
-	}
-	return nil
-}
-
-func (p *Parser) handleStateImportDeclList(frame *Frame) error {
-	token := p.lexer.Peek()
-	if token.Typ == lexer.CloseParenToken {
-		p.lexer.ReadNext()
-		p.pushNode(newImportDeclarationList(&frame.Imports, frame.Token))
-		return nil
-	}
-	if token.Typ == lexer.EofToken {
-		return p.unexpectedTokenExpected(lexer.CloseParenToken, token)
-	}
-	name, err := p.parseStringValue()
-	if err != nil {
-		return err
-	}
-	frame.Imports = append(frame.Imports, *name)
-	p.push(frame)
-	return nil
-}
-
-func (p *Parser) handleStateFuncDecl(frame *Frame) error {
-	logrus.Debug("Parsing function declaration")
-	token, err := p.expect(lexer.FuncToken, "FuncToken")
-	if err != nil {
-		return err
-	}
-	name, err := p.parseIdentifier()
-	if err != nil {
-		return err
-	}
-	frame.FuncDecl = &FunctionDeclaration{
-		token:       token,
-		Name:        *name,
-		ReturnTypes: make([]Type, 0),
-	}
-
-	logrus.Debug("Parsing arguments")
-	t2 := p.lexer.ReadNext()
-	if err := p.unexpectedTokenExpected(lexer.OpenParenToken, t2); err != nil {
-		return err
-	}
-
-	frame.State = StateFuncDeclArgs
-	p.push(frame)
-	return nil
-}
-
-func (p *Parser) handleStateFuncDeclArgs(frame *Frame) error {
-	token := p.lexer.Peek()
-	if token.Typ == lexer.CloseParenToken {
-		p.lexer.ReadNext()
-		frame.State = StateFuncDeclReturn
-		p.push(frame)
-		return nil
-	}
-	if token.Typ == lexer.EofToken {
-		return p.unexpectedTokenExpected(lexer.CloseParenToken, token)
-	}
-	logrus.Debug("Parsing argument")
-	argName, err := p.parseIdentifier()
-	if err != nil {
-		return err
-	}
-	argType, err := p.parseType()
-	if err != nil {
-		return err
-	}
-	arg := newArgumentDeclaration(argName, argType, argName.token)
-	frame.FuncDecl.Arguments = append(frame.FuncDecl.Arguments, *arg)
-	p.push(frame)
-	return nil
-}
-
-func (p *Parser) handleStateFuncDeclReturn(frame *Frame) error {
-	peeked := p.lexer.Peek()
-	switch peeked.Typ {
-	case lexer.TypeToken:
-		retType, err := p.parseType()
+		p.next()
+		right, err := p.parseExpression(prec)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		frame.FuncDecl.ReturnTypes = append(frame.FuncDecl.ReturnTypes, *retType)
-		// The original parser handles return types in a switch but does not loop.
-		// Next is Statements.
-		fallthrough
-	case lexer.OpenBraceToken:
-		frame.State = StateStatements
-		p.push(frame)
-	default:
-		return p.unexpectedToken(peeked)
+		left = &BinaryExpression{
+			token: op,
+			Left:  left,
+			Right: right,
+		}
 	}
-	return nil
+	return left, nil
 }
 
-func (p *Parser) handleStateStatements(frame *Frame) error {
-	if frame.FuncDecl != nil {
-		logrus.Debug("Parsing statements")
-		token := p.lexer.ReadNext()
-		if err := p.unexpectedTokenExpected(lexer.OpenBraceToken, token); err != nil {
-			return err
-		}
-		frame.State = StateStatementsLoop
-		p.push(frame)
-	} else if frame.IfStmt != nil {
-		frame.State = StateStatementsLoop
-		p.push(frame)
-	} else {
-		logrus.Debug("Parsing statements")
-		token := p.lexer.ReadNext()
-		if err := p.unexpectedTokenExpected(lexer.OpenBraceToken, token); err != nil {
-			return err
-		}
-		frame.State = StateStatementsLoop
-		p.push(frame)
-	}
-	return nil
-}
-
-func (p *Parser) handleStateStatementsLoop(frame *Frame) error {
-	for len(p.nodeStack) > 0 {
-		stmt, err := p.popStatement()
+func (p *Parser) parseUnary() (Expression, error) {
+	tok := p.peek()
+	if tok.Typ == lexer.NotToken || tok.Typ == lexer.SubtractToken {
+		op := p.next()
+		operand, err := p.parseUnary()
 		if err != nil {
-			return err
+			return nil, err
 		}
-		frame.Stmts = append(frame.Stmts, stmt)
+		return &UnaryExpression{token: op, Operand: operand}, nil
 	}
-
-	token := p.lexer.Peek()
-	if token.Typ == lexer.CloseBraceToken {
-		p.lexer.ReadNext()
-		if frame.FuncDecl != nil {
-			frame.FuncDecl.Statements = frame.Stmts
-			p.pushNode(frame.FuncDecl)
-		} else if frame.IfStmt != nil {
-			if frame.IfStmt.Statements == nil {
-				frame.IfStmt.Statements = frame.Stmts
-				frame.Stmts = nil
-
-				token = p.lexer.Peek()
-				if token.Typ == lexer.ElseToken {
-					p.lexer.ReadNext()
-					token = p.lexer.Peek()
-					if err := p.unexpectedTokenExpected(lexer.OpenBraceToken, token); err != nil {
-						return err
-					}
-					p.lexer.ReadNext()
-					p.push(frame)
-				} else {
-					p.pushNode(frame.IfStmt)
-				}
-			} else {
-				frame.IfStmt.ElseStatements = frame.Stmts
-				p.pushNode(frame.IfStmt)
-			}
-		}
-		return nil
-	}
-
-	if token.Typ == lexer.EofToken {
-		return p.unexpectedTokenExpected(lexer.CloseBraceToken, token)
-	}
-
-	p.push(frame)
-	p.push(&Frame{State: StateStatement})
-	return nil
+	return p.parsePostfix()
 }
 
-func (p *Parser) handleStateStatement(frame *Frame) error {
-	logrus.Debug("Parsing statement")
-	peeked := p.lexer.PeekSome(2)
-	if len(peeked) == 0 {
-		return &ParseError{Message: "unexpected end of input while parsing statement"}
+func (p *Parser) parsePostfix() (Expression, error) {
+	expr, err := p.parsePrimary()
+	if err != nil {
+		return nil, err
 	}
-	switch peeked[0].Typ {
-	case lexer.VarToken:
-		p.push(&Frame{State: StateVariableDeclStmt})
-	case lexer.IdentifierToken, lexer.ContextToken:
-		if len(peeked) < 2 {
-			return p.unexpectedToken(peeked[0])
-		}
-		switch peeked[1].Typ {
-		case lexer.AssignToken:
-			p.push(&Frame{State: StateVariableAssignStmt})
-		case lexer.CreateAndAssignToken:
-			p.push(&Frame{State: StateVariableCreateAssignStmt})
+
+	for {
+		switch p.peek().Typ {
 		case lexer.MethodCallToken:
-			p.push(&Frame{State: StateExpressionStmt, Token: p.lexer.Peek()})
+			// Reject method calls directly on primitive literals ("abc".len(), 123.foo())
+			switch expr.(type) {
+			case *StringLiteralExpression, *NumericLiteralExpression, *BoolLiteralExpression, *NilLiteralExpression:
+				return nil, newParseError(expr.GetToken(), fmt.Sprintf("expected IdentifierToken before '.', got %s", expr.GetToken()))
+			}
+			dotTok := p.next()
+			methodTok := p.peek()
+			if methodTok.Typ != lexer.IdentifierToken {
+				return nil, newParseError(methodTok, fmt.Sprintf("expected identifier after '.', got %s", methodTok))
+			}
+			p.next()
+			if _, err := p.expect(lexer.OpenParenToken); err != nil {
+				return nil, err
+			}
+			args, err := p.parseCallArgs()
+			if err != nil {
+				return nil, err
+			}
+			mc := &MethodCallExpression{
+				token:      dotTok,
+				Receiver:   expr,
+				MethodName: Identifier{token: methodTok, Value: methodTok.GetRawValue()},
+				Arguments:  args,
+			}
+			switch r := expr.(type) {
+			case *IdentifierExpression:
+				mc.ObjectName = r.Identifier
+			case *ContextExpression:
+				mc.ObjectName = r.Context
+			}
+			expr = mc
+		case lexer.OpenBracketToken:
+			brTok := p.next()
+			idxExpr, err := p.parseExpression(0)
+			if err != nil {
+				return nil, err
+			}
+			if _, err := p.expect(lexer.CloseBracketToken); err != nil {
+				return nil, err
+			}
+			expr = &IndexExpression{
+				token:  brTok,
+				Target: expr,
+				Index:  idxExpr,
+			}
 		default:
-			return p.unexpectedToken(peeked[1])
+			return expr, nil
 		}
-	case lexer.IfToken:
-		p.push(&Frame{State: StateIfStatement})
-	case lexer.ReturnToken:
-		p.push(&Frame{State: StateReturnStmt})
-	default:
-		return p.unexpectedToken(peeked[0])
 	}
-	return nil
 }
 
-func (p *Parser) handleStateVariableDeclStmt(frame *Frame) error {
-	logrus.Debug("Parsing variable declaration statement")
-	token, err := p.expect(lexer.VarToken, "VarToken")
-	if err != nil {
-		return err
-	}
-	name, err := p.parseIdentifier()
-	if err != nil {
-		return err
-	}
-	typ, err := p.parseType()
-	if err != nil {
-		return err
-	}
-	p.pushNode(newVariableDeclarationStatement(name, typ, token))
-	return nil
-}
-
-func (p *Parser) handleStateVariableAssignStmt(frame *Frame) error {
-	if frame.Identifier == nil {
-		logrus.Debug("Parsing variable assignment statement")
-		token := p.lexer.Peek()
-		if err := p.unexpectedTokenExpected(lexer.IdentifierToken, token); err != nil {
-			return err
-		}
-
-		name, err := p.parseIdentifier()
+func (p *Parser) parsePrimary() (Expression, error) {
+	tok := p.peek()
+	switch tok.Typ {
+	case lexer.StringToken:
+		p.next()
+		val, err := tok.GetValueString()
 		if err != nil {
-			return err
+			return nil, newParseErrorWrap(tok, "error reading string literal", err)
 		}
-		assignToken, err := p.expect(lexer.AssignToken, "AssignToken")
+		return &StringLiteralExpression{token: tok, Value: val}, nil
+	case lexer.NumericToken:
+		p.next()
+		val, err := strconv.Atoi(tok.GetRawValue())
 		if err != nil {
-			return err
+			return nil, newParseErrorWrap(tok, "error parsing numeric literal", err)
 		}
-		frame.Identifier = name
-		frame.Token = assignToken
-
-		p.push(frame)
-		p.push(&Frame{State: StateExpression})
-		return nil
-	}
-
-	expr, err := p.popExpression()
-	if err != nil {
-		return err
-	}
-	p.pushNode(newVariableAssignmentStatement(frame.Identifier, &expr, frame.Token))
-	return nil
-}
-
-func (p *Parser) handleStateVariableCreateAssignStmt(frame *Frame) error {
-	if frame.Identifier == nil {
-		logrus.Debug("Parsing variable create and assign statement")
-		token := p.lexer.Peek()
-		if err := p.unexpectedTokenExpected(lexer.IdentifierToken, token); err != nil {
-			return err
-		}
-
-		name, err := p.parseIdentifier()
-		if err != nil {
-			return err
-		}
-		assignToken, err := p.expect(lexer.CreateAndAssignToken, "CreateAndAssignToken")
-		if err != nil {
-			return err
-		}
-		frame.Identifier = name
-		frame.Token = assignToken
-
-		p.push(frame)
-		p.push(&Frame{State: StateExpression})
-		return nil
-	}
-
-	expr, err := p.popExpression()
-	if err != nil {
-		return err
-	}
-	p.pushNode(newVariableCreateAndAssignStatement(frame.Identifier, &expr, frame.Token))
-	return nil
-}
-
-func (p *Parser) handleStateExpressionStmt(frame *Frame) error {
-	if frame.ExprTree == nil {
-		p.push(frame)
-		p.push(&Frame{State: StateExpression})
-		frame.ExprTree = NewExpressionTree()
-		return nil
-	}
-
-	expr, err := p.popExpression()
-	if err != nil {
-		return err
-	}
-	p.pushNode(newExpressionStatement(&expr, frame.Token))
-	return nil
-}
-
-func (p *Parser) handleStateIfStatement(frame *Frame) error {
-	if frame.IfStmt == nil {
-		logrus.Debug("Parsing if statement")
-		token, err := p.expect(lexer.IfToken, "IfToken")
-		if err != nil {
-			return err
-		}
-		frame.IfStmt = &IfStatement{token: token}
-
-		p.push(frame)
-		p.push(&Frame{State: StateExpression})
-		return nil
-	}
-
-	expr, err := p.popExpression()
-	if err != nil {
-		return err
-	}
-	frame.IfStmt.Condition = expr
-
-	token := p.lexer.Peek()
-	if err := p.unexpectedTokenExpected(lexer.OpenBraceToken, token); err != nil {
-		return err
-	}
-	p.lexer.ReadNext()
-
-	frame.State = StateStatementsLoop
-	p.push(frame)
-	return nil
-}
-
-func (p *Parser) handleStateReturnStmt(frame *Frame) error {
-	if frame.ReturnStmt == nil {
-		logrus.Debug("Parsing return statement")
-		token, err := p.expect(lexer.ReturnToken, "ReturnToken")
-		if err != nil {
-			return err
-		}
-		frame.Token = token
-		frame.ReturnStmt = &ReturnStatement{}
-
-		p.push(frame)
-		p.push(&Frame{State: StateExpression})
-		return nil
-	}
-
-	expr, err := p.popExpression()
-	if err != nil {
-		return err
-	}
-	p.pushNode(newReturnStatement(&expr, frame.Token))
-	return nil
-}
-
-func (p *Parser) handleStateExpression(frame *Frame) error {
-	logrus.Debug("Parsing ExpressionValue")
-	peeked := p.lexer.PeekSome(2)
-	if len(peeked) == 0 {
-		return &ParseError{Message: "unexpected end of input while parsing expression"}
-	}
-	switch peeked[0].Typ {
-	case lexer.IdentifierToken, lexer.ContextToken, lexer.StringToken, lexer.NumericToken:
-	default:
-		return p.unexpectedToken(peeked[0])
-	}
-
-	frame.ExprTree = NewExpressionTree()
-	frame.State = StateExpressionLoop
-	p.push(frame)
-	return nil
-}
-
-func (p *Parser) handleStateExpressionLoop(frame *Frame) error {
-	if len(p.nodeStack) > 0 {
-		expr, err := p.popExpression()
-		if err != nil {
-			return err
-		}
-		if err := frame.ExprTree.AddExpression(expr); err != nil {
-			return err
-		}
-	}
-
-	peeked := p.lexer.PeekSome(2)
-	if len(peeked) == 0 {
-		if !frame.ExprTree.CanAddLeaf() {
-			p.pushNode(frame.ExprTree.GetExpression())
-			return nil
-		}
-		return &ParseError{Message: "unexpected end of input while parsing expression"}
-	}
-
-	if len(peeked) > 1 && peeked[1].Typ == lexer.MethodCallToken {
-		if !frame.ExprTree.CanAddLeaf() {
-			p.pushNode(frame.ExprTree.GetExpression())
-			return nil
-		}
-		p.push(frame)
-		p.push(&Frame{State: StateMethodCall})
-		return nil
-	}
-
-	if peeked[0].Typ == lexer.StringToken {
-		if !frame.ExprTree.CanAddLeaf() {
-			p.pushNode(frame.ExprTree.GetExpression())
-			return nil
-		}
-		logrus.Debug("Parsing string literal ExpressionValue")
-		token, err := p.expect(lexer.StringToken, "StringToken")
-		if err != nil {
-			return err
-		}
-		strExpr, err := newStringLiteralExpression(token)
-		if err != nil {
-			return err
-		}
-		if err := frame.ExprTree.AddExpression(strExpr); err != nil {
-			return err
-		}
-		p.push(frame)
-		return nil
-	}
-
-	if peeked[0].Typ == lexer.NumericToken {
-		if !frame.ExprTree.CanAddLeaf() {
-			p.pushNode(frame.ExprTree.GetExpression())
-			return nil
-		}
-		logrus.Debug("Parsing numeric literal ExpressionValue")
-		token := p.lexer.ReadNext()
-		if err := p.unexpectedTokenExpected(lexer.NumericToken, token); err != nil {
-			return err
-		}
-		numExpr, err := newNumericLiteralExpression(token)
-		if err != nil {
-			return err
-		}
-		if err := frame.ExprTree.AddExpression(numExpr); err != nil {
-			return err
-		}
-		p.push(frame)
-		return nil
-	}
-
-	if peeked[0].Typ == lexer.IdentifierToken || peeked[0].Typ == lexer.ContextToken {
-		if !frame.ExprTree.CanAddLeaf() {
-			p.pushNode(frame.ExprTree.GetExpression())
-			return nil
-		}
-		logrus.Debug("Parsing identifier ExpressionValue")
-		token := p.lexer.Peek()
-		if token.Typ != lexer.IdentifierToken && token.Typ != lexer.ContextToken {
-			return p.unexpectedTokenExpected(lexer.IdentifierToken, token)
-		}
-		id, err := p.parseIdentifier()
-		if err != nil {
-			return err
-		}
-		if token.Typ == lexer.ContextToken {
-			if err := frame.ExprTree.AddExpression(newContextExpression(id, token)); err != nil {
-				return err
+		return &NumericLiteralExpression{token: tok, value: val}, nil
+	case lexer.TrueToken:
+		p.next()
+		return &BoolLiteralExpression{token: tok, Value: true}, nil
+	case lexer.FalseToken:
+		p.next()
+		return &BoolLiteralExpression{token: tok, Value: false}, nil
+	case lexer.NilToken:
+		p.next()
+		return &NilLiteralExpression{token: tok}, nil
+	case lexer.ContextToken:
+		p.next()
+		return &ContextExpression{
+			token:   tok,
+			Context: Identifier{token: tok, Value: tok.GetRawValue()},
+		}, nil
+	case lexer.IdentifierToken:
+		p.next()
+		if p.peek().Typ == lexer.OpenParenToken {
+			p.next() // consume '('
+			args, err := p.parseCallArgs()
+			if err != nil {
+				return nil, err
 			}
-		} else {
-			if err := frame.ExprTree.AddExpression(newIdentifierExpression(id, token)); err != nil {
-				return err
+			return &CallExpression{
+				token:     tok,
+				Name:      Identifier{token: tok, Value: tok.GetRawValue()},
+				Arguments: args,
+			}, nil
+		}
+		return &IdentifierExpression{
+			token:      tok,
+			Identifier: Identifier{token: tok, Value: tok.GetRawValue()},
+		}, nil
+	case lexer.OpenParenToken:
+		p.next() // consume '('
+		inner, err := p.parseExpression(0)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := p.expect(lexer.CloseParenToken); err != nil {
+			return nil, err
+		}
+		return inner, nil
+	case lexer.OpenBracketToken:
+		return p.parseArrayLiteral()
+	case lexer.OpenBraceToken:
+		return p.parseMapLiteral()
+	default:
+		return nil, newParseError(tok, fmt.Sprintf("unexpected token in expression: %s", tok))
+	}
+}
+
+func (p *Parser) parseCallArgs() ([]Expression, error) {
+	var args []Expression
+	for {
+		cur := p.peek()
+		if cur.Typ == lexer.CloseParenToken {
+			p.next()
+			return args, nil
+		}
+		if cur.Typ == lexer.EofToken {
+			return nil, newParseError(cur, "expected CloseParenToken in call arguments, got EOF")
+		}
+		arg, err := p.parseExpression(0)
+		if err != nil {
+			return nil, err
+		}
+		args = append(args, arg)
+		if p.peek().Typ == lexer.CommaToken {
+			p.next()
+			// Allow trailing comma before ')'
+			if p.peek().Typ == lexer.CloseParenToken {
+				p.next()
+				return args, nil
+			}
+		} else if p.peek().Typ != lexer.CloseParenToken {
+			// Check if next token could start a space-separated legacy argument; reject invalid closers like '}'
+			next := p.peek()
+			if next.Typ == lexer.CloseBraceToken || next.Typ == lexer.CloseBracketToken || next.Typ == lexer.SemicolonToken {
+				return nil, newParseError(next, fmt.Sprintf("unexpected token in call arguments: %s", next))
 			}
 		}
-		p.push(frame)
-		return nil
 	}
-
-	if peeked[0].Typ == lexer.AddToken || peeked[0].Typ == lexer.EqualToken || peeked[0].Typ == lexer.DivideToken || peeked[0].Typ == lexer.MultiplyToken || peeked[0].Typ == lexer.SubtractToken || peeked[0].Typ == lexer.ModuloToken {
-		if !frame.ExprTree.CanAddBranch() {
-			return p.unexpectedToken(peeked[0])
-		}
-		if err := frame.ExprTree.AddExpression(newBinaryExpression(p.lexer.ReadNext())); err != nil {
-			return err
-		}
-		p.push(frame)
-		return nil
-	}
-
-	if !frame.ExprTree.CanAddLeaf() {
-		p.pushNode(frame.ExprTree.GetExpression())
-		return nil
-	}
-
-	return p.unexpectedToken(peeked[0])
 }
 
-func (p *Parser) handleStateMethodCall(frame *Frame) error {
-	if frame.Identifier == nil {
-		logrus.Debug("Parsing method call ExpressionValue")
-		token := p.lexer.Peek()
-		if token.Typ != lexer.IdentifierToken && token.Typ != lexer.ContextToken {
-			return p.unexpectedTokenExpected(lexer.IdentifierToken, token)
+func (p *Parser) parseArrayLiteral() (Expression, error) {
+	openTok := p.next() // consume '['
+	var elements []Expression
+	for {
+		cur := p.peek()
+		if cur.Typ == lexer.CloseBracketToken {
+			p.next()
+			return &ArrayLiteralExpression{token: openTok, Elements: elements}, nil
 		}
-
-		objectName, err := p.parseIdentifier()
+		if cur.Typ == lexer.EofToken {
+			return nil, newParseError(cur, "expected CloseBracketToken in array literal, got EOF")
+		}
+		el, err := p.parseExpression(0)
 		if err != nil {
-			return err
+			return nil, err
 		}
-
-		mtoken, err := p.expect(lexer.MethodCallToken, "MethodCallToken")
-		if err != nil {
-			return err
+		elements = append(elements, el)
+		if p.peek().Typ == lexer.CommaToken {
+			p.next()
+		} else if p.peek().Typ != lexer.CloseBracketToken {
+			return nil, newParseError(p.peek(), fmt.Sprintf("expected CommaToken or CloseBracketToken in array literal, got %s", p.peek()))
 		}
-		methodName, err := p.parseIdentifier()
-		if err != nil {
-			return err
-		}
-
-		frame.Identifier = objectName
-		frame.MethodCall = &MethodCallExpression{
-			token:      mtoken,
-			ObjectName: *objectName,
-			MethodName: *methodName,
-			Arguments:  make([]Expression, 0),
-		}
-
-		logrus.Debug("Parsing arguments")
-		t2 := p.lexer.ReadNext()
-		if err := p.unexpectedTokenExpected(lexer.OpenParenToken, t2); err != nil {
-			return err
-		}
-
-		frame.State = StateMethodCallArgs
-		p.push(frame)
 	}
-	return nil
 }
 
-func (p *Parser) handleStateMethodCallArgs(frame *Frame) error {
-	for len(p.nodeStack) > 0 {
-		expr, err := p.popExpression()
-		if err != nil {
-			return err
+func (p *Parser) parseMapLiteral() (Expression, error) {
+	openTok := p.next() // consume '{'
+	var entries []MapEntry
+	for {
+		cur := p.peek()
+		if cur.Typ == lexer.CloseBraceToken {
+			p.next()
+			return &MapLiteralExpression{token: openTok, Entries: entries}, nil
 		}
-		frame.Exprs = append(frame.Exprs, expr)
+		if cur.Typ == lexer.EofToken {
+			return nil, newParseError(cur, "expected CloseBraceToken in map literal, got EOF")
+		}
+		key, err := p.parseExpression(0)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := p.expect(lexer.ColonToken); err != nil {
+			return nil, err
+		}
+		val, err := p.parseExpression(0)
+		if err != nil {
+			return nil, err
+		}
+		entries = append(entries, MapEntry{Key: key, Value: val})
+		if p.peek().Typ == lexer.CommaToken {
+			p.next()
+		} else if p.peek().Typ != lexer.CloseBraceToken {
+			return nil, newParseError(p.peek(), fmt.Sprintf("expected CommaToken or CloseBraceToken in map literal, got %s", p.peek()))
+		}
 	}
-
-	token := p.lexer.Peek()
-	if token.Typ == lexer.CloseParenToken {
-		p.lexer.ReadNext()
-		frame.MethodCall.Arguments = frame.Exprs
-		p.pushNode(frame.MethodCall)
-		return nil
-	}
-	if token.Typ == lexer.EofToken {
-		return p.unexpectedTokenExpected(lexer.CloseParenToken, token)
-	}
-
-	p.push(frame)
-	p.push(&Frame{State: StateExpression})
-	return nil
 }

@@ -2,62 +2,63 @@ package vm
 
 import "github.com/sirupsen/logrus"
 
-// add(a,b)    | StringValue      		   | ObjectValue              | BooleanValue              | NumberValue
-// StringValue | concatenate(a,b)		   | unsupportedAddition(a,b) | concatenate(a,b.String()) | concatenate(a,b.String())
-// ObjectValue | unsupportedAddition(a,b)  | unsupportedAddition(a,b) | unsupportedAddition(a,b)  | unsupportedAddition(a,b)
-// BooleanValue| concatenate(a.String(),b) | unsupportedAddition(a,b) | or(a, b)                  | or(a, b.isTruthy())
-// NumberValue | concatenate(a.String(),b) | unsupportedAddition(a,b) | or(a.isTruthy(), b)       | a + b
-
 func add(a Value, b Value) Value {
-	switch a.(type) {
-	case StringValue:
-		switch b.(type) {
-		case StringValue:
-			return concatenate(a, b)
-		case ObjectValue:
-			return unsupportedAddition(a, b)
-		case BooleanValue:
-			return concatenate(a, NewStringValue(b.String()))
-		case NumberValue:
-			return concatenate(a, NewStringValue(b.String()))
+	if sa, ok := UnwrapString(a); ok {
+		if sb, ok := UnwrapString(b); ok {
+			return NewStringValue(sa + sb)
 		}
-	case ObjectValue:
+		if nb, ok := UnwrapNumber(b); ok {
+			return NewStringValue(sa + NewNumberValue(nb).String())
+		}
+		if bb, ok := UnwrapBool(b); ok {
+			return NewStringValue(sa + NewBooleanValue(bb).String())
+		}
 		return unsupportedAddition(a, b)
-	case BooleanValue:
-		switch b.(type) {
-		case StringValue:
-			return concatenate(NewStringValue(a.String()), b)
-		case ObjectValue:
-			return unsupportedAddition(a, b)
-		case BooleanValue:
-			return or(a, b)
-		case NumberValue:
-			return or(a, BooleanValue{Value: b.isTruthy()})
+	}
+
+	if sb, ok := UnwrapString(b); ok {
+		if na, ok := UnwrapNumber(a); ok {
+			return NewStringValue(NewNumberValue(na).String() + sb)
 		}
-	case NumberValue:
-		switch b.(type) {
-		case StringValue:
-			return concatenate(NewStringValue(a.String()), b)
-		case ObjectValue:
-			return unsupportedAddition(a, b)
-		case BooleanValue:
-			return or(BooleanValue{Value: a.isTruthy()}, b)
-		case NumberValue:
-			return NewNumberValue(a.(NumberValue).Value + b.(NumberValue).Value)
+		if ba, ok := UnwrapBool(a); ok {
+			return NewStringValue(NewBooleanValue(ba).String() + sb)
+		}
+		return unsupportedAddition(a, b)
+	}
+
+	if na, ok := UnwrapNumber(a); ok {
+		if nb, ok := UnwrapNumber(b); ok {
+			return NewNumberValue(na + nb)
+		}
+		if bb, ok := UnwrapBool(b); ok {
+			return BooleanValue{Value: na != 0 || bb}
+		}
+		return unsupportedAddition(a, b)
+	}
+
+	if ba, ok := UnwrapBool(a); ok {
+		if bb, ok := UnwrapBool(b); ok {
+			return BooleanValue{Value: ba || bb}
+		}
+		if nb, ok := UnwrapNumber(b); ok {
+			return BooleanValue{Value: ba || nb != 0}
+		}
+		return unsupportedAddition(a, b)
+	}
+
+	if aa, ok := a.(*ArrayValue); ok {
+		if ab, ok := b.(*ArrayValue); ok {
+			combined := make([]Value, 0, len(aa.Elements)+len(ab.Elements))
+			combined = append(combined, aa.Elements...)
+			combined = append(combined, ab.Elements...)
+			return NewArrayValue(combined)
 		}
 	}
-	return nil
-}
 
-func or(a Value, b Value) Value {
-	return BooleanValue{Value: a.isTruthy() || b.isTruthy()}
+	return unsupportedAddition(a, b)
 }
 
 func unsupportedAddition(a Value, b Value) Value {
-	logrus.Panic("Addition not supported between", a, "and", b)
+	logrus.Panic("Addition not supported between ", a, " and ", b)
 	return nil
-}
-
-func concatenate(a Value, b Value) Value {
-	return NewStringValue(a.String() + b.String())
 }
