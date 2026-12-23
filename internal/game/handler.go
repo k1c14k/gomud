@@ -1,7 +1,11 @@
 package game
 
 import (
+	"fmt"
+	"goMud/internal/config"
 	"goMud/internal/vm"
+	"os"
+	"path/filepath"
 
 	"github.com/sirupsen/logrus"
 )
@@ -9,7 +13,7 @@ import (
 type Handler struct {
 	lineChannel        chan string
 	lineSendingChannel chan string
-	vmHandlerObject    vm.Object
+	vmHandlerObject    *vm.Object
 	context            HandlerContext
 }
 
@@ -18,30 +22,50 @@ func (h *Handler) handleLines() {
 	h.prepareContext()
 	logrus.Debug("Handler started")
 	for line := range h.lineChannel {
-		channel <- vm.NewMethodCallCommand(h.vmHandlerObject, "HandleLine", []vm.Value{vm.NewStringValue(line)}, &h.context)
+		channel <- vm.NewMethodCallCommand(*h.vmHandlerObject, "HandleLine", []vm.Value{vm.NewStringValue(line)}, &h.context)
 	}
 }
 
 func (h *Handler) prepareContext() {
 	playerObject := h.newPlayerObject(h.lineSendingChannel)
 	h.context.setPlayer(playerObject)
-	room, err := loadStartingLocation()
-	if err != nil {
+	if room, err := loadStartingLocation(); err != nil {
 		logrus.Errorf("Skipping starting location: %v", err)
-		return
+	} else {
+		h.context.setRoom(room)
 	}
-	h.context.setRoom(room)
 }
 
 func NewHandler(lineChannel chan string, lineSendingChannel chan string) (*Handler, error) {
-	handlerObject, err := vm.NewObject("player_handler")
+	return NewHandlerWithGMCP(lineChannel, lineSendingChannel, nil, nil)
+}
+
+func NewHandlerWithGMCP(lineChannel chan string, lineSendingChannel chan string, gmcpIn chan GMCPMessage, gmcpOut chan GMCPMessage) (*Handler, error) {
+	cfg := config.GetConfig()
+	mudlibPath := cfg.MudlibConfig.MudlibPath
+
+	// Full Hybrid MUD World mode when world.gms exists in mudlibPath
+	if _, err := os.Stat(filepath.Join(mudlibPath, "world.gms")); err == nil {
+		w, err := GetWorld()
+		if err != nil {
+			return nil, fmt.Errorf("failed to initialize world: %w", err)
+		}
+		w.AttachSessionWithGMCP(lineChannel, lineSendingChannel, gmcpIn, gmcpOut)
+		return &Handler{
+			lineChannel:        lineChannel,
+			lineSendingChannel: lineSendingChannel,
+		}, nil
+	}
+
+	// Legacy / example player_handler.gms mode
+	vmHandlerObject, err := vm.NewObject("player_handler")
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to load player_handler: %w", err)
 	}
 	handler := &Handler{
 		lineChannel:        lineChannel,
 		lineSendingChannel: lineSendingChannel,
-		vmHandlerObject:    *handlerObject,
+		vmHandlerObject:    vmHandlerObject,
 		context:            *newHandlerContext(),
 	}
 	go handler.handleLines()
@@ -59,7 +83,11 @@ func (h *Handler) newPlayerObject(lineChannel chan string) *vm.Object {
 		return []vm.Value{vm.NewStringValue(fromClass.String())}
 	})
 	class.RegisterInternalMethod("MoveTo", 1, 0, func(values []vm.Value) []vm.Value {
-		roomName := values[0].(*vm.StringValue).Value
+		roomName, ok := vm.UnwrapString(values[0])
+		if !ok {
+			logrus.Errorf("MoveTo expected string room name, got %T", values[0])
+			return []vm.Value{}
+		}
 		room, err := getOrInitializeRoom(roomName)
 		if err != nil {
 			logrus.Errorf("Skipping room %q: %v", roomName, err)
@@ -67,11 +95,10 @@ func (h *Handler) newPlayerObject(lineChannel chan string) *vm.Object {
 		}
 		h.context.setRoom(room)
 		return []vm.Value{}
-
 	})
 	return fromClass
 }
 
 func loadStartingLocation() (*vm.Object, error) {
-	return vm.NewObject("locations/room_a")
+	return getOrInitializeRoom("locations/room_a")
 }

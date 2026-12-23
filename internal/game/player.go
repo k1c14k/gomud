@@ -1,0 +1,181 @@
+package game
+
+import (
+	"goMud/internal/pl"
+	"goMud/internal/vm"
+	"strings"
+	"sync"
+)
+
+type SessionState int
+
+const (
+	StateAskName SessionState = iota
+	StateAskPassword
+	StateCreatePassword
+	StateCreateGender
+	StateChooseStart
+	StatePlaying
+	StateMailSubject
+	StateMailBody
+)
+
+type MailDraft struct {
+	Recipient string
+	Subject   string
+	Lines     []string
+}
+
+type Player struct {
+	*Living
+	Username     string
+	PasswordHash string
+	PasswordSalt string
+	WizardLevel  int
+
+	State      SessionState
+	PendingPwd string
+	MailDraft  *MailDraft
+	Counting      *CountTask
+	Flags         map[string]int
+	Honor         int
+	ActiveTitle   string
+	HomeRoom      string
+	Vaults        map[string][]SavedItem
+	Crates        []ShippingCrate
+	NextCrateID   int
+	Party         *Party
+	PendingInvite string
+	FollowLeader  bool
+	GMCP          *GMCPState
+
+	inCh       chan string
+	outCh      chan string
+	gmcpOutCh  chan GMCPMessage
+	closeOnce  sync.Once
+	closed     bool
+	outMu      sync.Mutex
+	vmObject   *vm.Object
+	world      *World
+}
+
+func NewPlayerSession(w *World, inCh, outCh chan string) *Player {
+	desc := pl.NewDescriptor()
+	liv := NewLiving(desc)
+	liv.IsPlayer = true
+	liv.WorldRef = w
+	p := &Player{
+		Living: liv,
+		State:  StateAskName,
+		Flags:  make(map[string]int),
+		Vaults: make(map[string][]SavedItem),
+		GMCP:   NewGMCPState(),
+		inCh:   inCh,
+		outCh:  outCh,
+		world:  w,
+	}
+	liv.PlayerRef = p
+	p.SetSkill(SkillDefence, 20)
+	p.SetSkill(SkillParry, 15)
+	p.SetSkill(SkillUnarmCombat, 20)
+	p.SetSkill(SkillWepSword, 20)
+	p.SetSkill(SkillWepClub, 20)
+	p.SetSkill(SkillWepWarhammer, 20)
+	p.SetSkill(SkillWepKnife, 20)
+	p.SetSkill(SkillHaggle, 10)
+	return p
+}
+
+func (p *Player) GetFlag(key string) int {
+	if p.Flags == nil {
+		return 0
+	}
+	return p.Flags[key]
+}
+
+func (p *Player) SetFlag(key string, val int) {
+	if p.Flags == nil {
+		p.Flags = make(map[string]int)
+	}
+	p.Flags[key] = val
+}
+
+func (p *Player) IncFlag(key string, delta int) int {
+	if p.Flags == nil {
+		p.Flags = make(map[string]int)
+	}
+	p.Flags[key] += delta
+	return p.Flags[key]
+}
+
+func (p *Player) SetIdentity(name string, gender string) {
+	p.Username = name
+	p.Gender = gender
+	g := pl.MeskiOs
+	if gender == "female" {
+		g = pl.Zenski
+	}
+	capName := pl.Capitalize(strings.ToLower(name))
+	p.Desc = pl.NewDescriptor()
+	p.Desc.SetName(pl.NewSimpleNoun(capName, g))
+}
+
+func (p *Player) Send(msg string) {
+	p.outMu.Lock()
+	defer p.outMu.Unlock()
+	if p.closed || p.outCh == nil {
+		return
+	}
+	select {
+	case p.outCh <- msg:
+	default:
+		// Drop if slow client queue is full to protect single-threaded VM loop.
+	}
+}
+
+func (p *Player) SendGMCP(msg GMCPMessage) {
+	p.outMu.Lock()
+	defer p.outMu.Unlock()
+	if p.closed || p.gmcpOutCh == nil {
+		return
+	}
+	select {
+	case p.gmcpOutCh <- msg:
+	default:
+		// Drop if outbound GMCP queue is full to protect single-threaded VM loop.
+	}
+}
+
+func (p *Player) Disconnect() {
+	p.closeOnce.Do(func() {
+		p.outMu.Lock()
+		p.closed = true
+		if p.outCh != nil {
+			close(p.outCh)
+		}
+		if p.gmcpOutCh != nil {
+			close(p.gmcpOutCh)
+		}
+		p.outMu.Unlock()
+	})
+}
+
+func (p *Player) InspectText() string {
+	var b strings.Builder
+	b.WriteString(p.Desc.CapShort(pl.MIA) + " — " + p.DisplayTitle() + " (" + p.HealthDesc() + ").\n")
+	if len(p.Wielded) > 0 {
+		names := make([]string, len(p.Wielded))
+		for i, w := range p.Wielded {
+			names[i] = w.Short(pl.BIE)
+		}
+		b.WriteString("Dzierży: " + strings.Join(names, ", ") + ".\n")
+	}
+	if len(p.Worn) > 0 {
+		names := make([]string, len(p.Worn))
+		for i, a := range p.Worn {
+			names[i] = a.Short(pl.BIE)
+		}
+		b.WriteString("Ma na sobie: " + strings.Join(names, ", ") + ".\n")
+	}
+	return strings.TrimRight(b.String(), "\n")
+}
