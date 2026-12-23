@@ -29,6 +29,8 @@ type FunctionInfo struct {
 	strings           []string
 	entries           []AssemblyEntry
 	identifierNameMap map[string]IdentifierReference
+	scopes            []map[string]IdentifierReference
+	nextReg           int
 	nextLabel         *string
 	labelCounter      int
 }
@@ -97,8 +99,33 @@ func newFunctionInfo(name string) *FunctionInfo {
 		strings:           make([]string, 0),
 		entries:           make([]AssemblyEntry, 0),
 		identifierNameMap: make(map[string]IdentifierReference),
+		scopes:            []map[string]IdentifierReference{make(map[string]IdentifierReference)},
+		nextReg:           0,
 		nextLabel:         nil,
 	}
+}
+
+func (f *FunctionInfo) pushScope() {
+	f.scopes = append(f.scopes, make(map[string]IdentifierReference))
+}
+
+func (f *FunctionInfo) popScope() {
+	if len(f.scopes) > 1 {
+		f.scopes = f.scopes[:len(f.scopes)-1]
+	}
+}
+
+func (f *FunctionInfo) currentScope() map[string]IdentifierReference {
+	if len(f.scopes) == 0 {
+		s := make(map[string]IdentifierReference)
+		f.scopes = []map[string]IdentifierReference{s}
+	}
+	return f.scopes[len(f.scopes)-1]
+}
+
+func (f *FunctionInfo) hasIdentifierInCurrentScope(value string) bool {
+	_, ok := f.currentScope()[value]
+	return ok
 }
 
 func (f *FunctionInfo) newLabel(prefix string) string {
@@ -174,22 +201,38 @@ func (f *FunctionInfo) nextEntryPost() int {
 }
 
 func (f *FunctionInfo) addIdentifier(value string, t Type) {
-	if _, exists := f.identifierNameMap[value]; !exists {
-		f.identifierNameMap[value] = IdentifierReference{len(f.identifierNameMap), t}
+	scope := f.currentScope()
+	if _, exists := scope[value]; !exists {
+		ref := IdentifierReference{f.nextReg, t}
+		f.nextReg++
+		scope[value] = ref
+		f.identifierNameMap[value] = ref
 	}
 }
 
+func (f *FunctionInfo) lookupIdentifier(value string) (IdentifierReference, bool) {
+	for i := len(f.scopes) - 1; i >= 0; i-- {
+		if ref, ok := f.scopes[i][value]; ok {
+			return ref, true
+		}
+	}
+	return IdentifierReference{}, false
+}
+
 func (f *FunctionInfo) hasIdentifier(value string) bool {
-	_, ok := f.identifierNameMap[value]
+	_, ok := f.lookupIdentifier(value)
 	return ok
 }
 
 func (f *FunctionInfo) getRegisterOf(value string) int {
-	return f.identifierNameMap[value].register
+	if ref, ok := f.lookupIdentifier(value); ok {
+		return ref.register
+	}
+	return -1
 }
 
 func (f *FunctionInfo) GetRegisterCount() int {
-	return len(f.identifierNameMap)
+	return f.nextReg
 }
 
 func (f *FunctionInfo) GetName() string {

@@ -35,10 +35,11 @@ type World struct {
 	Config        *WorldConfig
 	Currencies    *CurrencyRegistry
 
-	WorldObj  *vm.Object
-	idCounter atomic.Uint64
-	tickCount int
-	resetTick int
+	WorldObj      *vm.Object
+	pendingLogins map[string]*Player // keyed by lowercase username during login/creation
+	idCounter     atomic.Uint64
+	tickCount     int
+	resetTick     int
 
 	stopOnce sync.Once
 	stopCh   chan struct{}
@@ -77,6 +78,31 @@ func ResetGlobalWorld() {
 	}
 }
 
+// ShutdownGlobalWorld gracefully saves and disconnects all online players before stopping the ticker.
+func ShutdownGlobalWorld() {
+	worldMu.Lock()
+	w := worldInstance
+	worldInstance = nil
+	worldMu.Unlock()
+	if w == nil {
+		return
+	}
+	w.Stop()
+	if w.VM != nil {
+		_ = w.VM.SubmitSync(func(_ *vm.VirtualMachine) error {
+			players := make([]*Player, 0, len(w.Players))
+			for _, p := range w.Players {
+				players = append(players, p)
+			}
+			for _, p := range players {
+				p.Send("Serwer kończy pracę. Twoja postać została bezpiecznie zapisana.")
+				w.handlePlayerDisconnect(p)
+			}
+			return nil
+		})
+	}
+}
+
 func NewWorld(mudlibPath, dataPath, startingRoom string, resetIntervalSec int, machine *vm.VirtualMachine) (*World, error) {
 	if resetIntervalSec <= 0 {
 		resetIntervalSec = 900
@@ -89,6 +115,7 @@ func NewWorld(mudlibPath, dataPath, startingRoom string, resetIntervalSec int, m
 		VM:            machine,
 		Rooms:         make(map[string]*Room),
 		Players:       make(map[string]*Player),
+		pendingLogins: make(map[string]*Player),
 		Routes:        make(map[string]*VirtualRoute),
 		Grids:         make(map[string]*VirtualGrid),
 		LoadedDomains: make(map[string]bool),
@@ -133,8 +160,6 @@ func NewWorld(mudlibPath, dataPath, startingRoom string, resetIntervalSec int, m
 	if w.StartingRoom == "" {
 		if w.Config != nil && len(w.Config.StartingLocations) > 0 {
 			w.StartingRoom = w.Config.StartingLocations[0].RoomPath
-		} else if _, err := os.Stat(filepath.Join(mudlibPath, "rooms", "brama.gms")); err == nil {
-			w.StartingRoom = "rooms/brama"
 		}
 	}
 
@@ -289,9 +314,11 @@ func (w *World) SpawnNPC(path string, room *Room) (*NPC, error) {
 	return npc, nil
 }
 
-// ResetAllRooms triggers Reset() on every loaded room and respawns virtual route encounters (must be called on VM goroutine).
+// ResetAllRooms triggers Reset() on every loaded room, respawns virtual encounters,
+// and evicts idle procedural virtual rooms (must be called on VM goroutine).
 func (w *World) ResetAllRooms() {
-	for _, r := range w.Rooms {
+	var evict []string
+	for path, r := range w.Rooms {
 		if r.Forage != nil {
 			r.Forage.Charges = r.Forage.MaxCharges
 		}
@@ -300,13 +327,41 @@ func (w *World) ResetAllRooms() {
 			if _, err := w.VM.Call(r.VMObject, "Reset", nil, ctx); err != nil {
 				logrus.Errorf("Room %q Reset error: %v", r.Path, err)
 			}
-		} else if routeID, ok := r.Props["virtual_route"].(string); ok {
+			continue
+		}
+		isVirtual := r.VMObject == nil && (r.Props["virtual_route"] != nil || r.Props["virtual_grid"] != nil)
+		if isVirtual {
+			if len(r.Players) == 0 && len(r.Items) == 0 && len(r.DockedTransports) == 0 {
+				inCombat := false
+				for _, n := range r.NPCs {
+					if n.InCombat {
+						inCombat = true
+						break
+					}
+				}
+				if !inCombat {
+					evict = append(evict, path)
+					continue
+				}
+			}
+		}
+		if routeID, ok := r.Props["virtual_route"].(string); ok {
 			if vr, exists := w.Routes[routeID]; exists {
 				if idx, ok2 := vr.PathToIdx[r.Path]; ok2 {
 					vr.spawnEncounters(w, r, idx)
 				}
 			}
 		}
+		if gridID, ok := r.Props["virtual_grid"].(string); ok {
+			if vg, exists := w.Grids[gridID]; exists {
+				if x, y, ok2 := vg.ParsePath(r.Path); ok2 {
+					vg.spawnEncounters(w, r, x, y)
+				}
+			}
+		}
+	}
+	for _, path := range evict {
+		delete(w.Rooms, path)
 	}
 }
 
@@ -415,9 +470,10 @@ func (w *World) MovePlayerByCommand(p *Player, targetRoomPath string, exitDir st
 		return err
 	}
 
-	// Auto-follow for party members trailing this leader
+	// Auto-follow for party members trailing this leader (snapshot slice to guard against mutations)
 	if p.Party != nil && p.Party.Leader == p && prevRoom != nil && p.Room != prevRoom {
-		for _, m := range p.Party.Members {
+		members := append([]*Player(nil), p.Party.Members...)
+		for _, m := range members {
 			if m != p && m.Alive && m.FollowLeader && !m.InCombat && m.Room == prevRoom {
 				m.Send(fmt.Sprintf("Podążasz za %s.", p.Username))
 				_ = w.MovePlayerByCommand(m, targetRoomPath, exitDir)
@@ -466,6 +522,11 @@ func (w *World) MovePlayer(p *Player, targetRoomPath string, exitDir string, sil
 		if oldRoom.VMObject != nil && oldRoom.VMObject.HasMethod("OnLeave") {
 			ctx := w.newContext(p, oldRoom, nil, nil)
 			_, _ = w.VM.Call(oldRoom.VMObject, "OnLeave", []vm.Value{vm.NewStringValue(dest.Path)}, ctx)
+			// If OnLeave already moved or disconnected the player, stop here without clobbering state.
+			if p.State == StateDisconnected || p.Room != oldRoom {
+				w.pushGMCPRoomEntitiesToRoom(oldRoom)
+				return nil
+			}
 		}
 		oldRoom.RemovePlayer(p)
 		if !silent {
@@ -500,6 +561,10 @@ func (w *World) MovePlayer(p *Player, targetRoomPath string, exitDir string, sil
 		}
 	}
 
+	if oldRoom != nil && oldRoom != p.Room {
+		w.pushGMCPRoomEntitiesToRoom(oldRoom)
+	}
+
 	// If OnEnter moved the player elsewhere (like magazyn -> warsztat), don't show magazyn's description.
 	if p.Room == dest {
 		p.Send(dest.FormatForPlayer(p))
@@ -511,10 +576,8 @@ func (w *World) MovePlayer(p *Player, targetRoomPath string, exitDir string, sil
 		w.pushGMCPCharStatus(p, false)
 		w.pushGMCPCharVitals(p, false)
 		w.pushGMCPWorldTime(p, false)
-		if oldRoom != nil && oldRoom != dest {
-			w.pushGMCPRoomEntitiesToRoom(oldRoom)
-		}
 		w.pushGMCPRoomEntitiesToRoom(dest)
+		w.checkAggressiveNPCs(dest, p)
 	}
 	return nil
 }
@@ -568,7 +631,13 @@ func (w *World) AttachSessionWithGMCP(inCh, outCh chan string, gmcpIn, gmcpOut c
 }
 
 func (w *World) handlePlayerDisconnect(p *Player) {
-	if p.State >= StatePlaying && p.Username != "" {
+	if p == nil || p.State == StateDisconnected {
+		return
+	}
+	w.releasePendingLogin(p)
+	wasPlaying := p.State >= StatePlaying && p.Username != ""
+	p.State = StateDisconnected
+	if wasPlaying {
 		w.clearCombat(p.Living)
 		if p.Party != nil {
 			w.cmdPartyLeave(p)
@@ -580,15 +649,14 @@ func (w *World) handlePlayerDisconnect(p *Player) {
 			if w.Config != nil && w.Config.DisconnectMsg != "" {
 				discTpl = w.Config.DisconnectMsg
 			}
-			if strings.Contains(discTpl, "%s") {
-				oldRoom.BroadcastVisible(fmt.Sprintf(discTpl, p.Desc.CapShort(pl.MIA)), p)
-			} else {
-				oldRoom.BroadcastVisible(discTpl, p)
-			}
+			oldRoom.BroadcastVisible(safeFmtString(discTpl, p.Desc.CapShort(pl.MIA)), p)
 			oldRoom.RemovePlayer(p)
 			w.pushGMCPRoomEntitiesToRoom(oldRoom)
 		}
-		delete(w.Players, strings.ToLower(p.Username))
+		key := strings.ToLower(p.Username)
+		if w.Players[key] == p {
+			delete(w.Players, key)
+		}
 	}
 	p.Disconnect()
 }
@@ -646,7 +714,12 @@ func (w *World) Tick() {
 }
 
 func (w *World) tickLightSources() {
-	tickItem := func(it *Item, notify func(string)) {
+	var tickItem func(it *Item, notify func(string), seen map[*Item]bool)
+	tickItem = func(it *Item, notify func(string), seen map[*Item]bool) {
+		if it == nil || seen[it] {
+			return
+		}
+		seen[it] = true
 		if it.IsLight && it.Lit && it.BurnSecondsLeft > 0 {
 			it.BurnSecondsLeft--
 			if it.BurnSecondsLeft == 60 {
@@ -656,20 +729,31 @@ func (w *World) tickLightSources() {
 				notify(fmt.Sprintf("%s dopala się i gaśnie.", it.Desc.CapShort(pl.MIA)))
 			}
 		}
+		for _, child := range it.Items {
+			tickItem(child, notify, seen)
+		}
 	}
 
+	seen := make(map[*Item]bool)
 	for _, r := range w.Rooms {
+		roomNotify := func(msg string) { r.Broadcast(msg) }
 		for _, it := range r.Items {
-			tickItem(it, func(msg string) { r.Broadcast(msg) })
+			tickItem(it, roomNotify, seen)
 		}
 		for _, p := range r.Players {
+			playerNotify := func(msg string) {
+				p.Send(msg)
+				if r.IsDark() {
+					r.Broadcast("Wokół zapada nieprzenikniona ciemność.", p)
+				}
+			}
 			for _, it := range p.Inventory {
-				tickItem(it, func(msg string) {
-					p.Send(msg)
-					if r.IsDark() {
-						r.Broadcast("Wokół zapada nieprzenikniona ciemność.", p)
-					}
-				})
+				tickItem(it, playerNotify, seen)
+			}
+		}
+		for _, n := range r.NPCs {
+			for _, it := range n.Inventory {
+				tickItem(it, roomNotify, seen)
 			}
 		}
 	}

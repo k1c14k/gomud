@@ -90,6 +90,10 @@ func (w *World) cmdSpells(p *Player) {
 }
 
 func (w *World) cmdCast(p *Player, args string) {
+	if !p.Alive {
+		p.Send("Nie możesz rzucać zaklęć w tym stanie.")
+		return
+	}
 	r := p.Room
 	if r == nil {
 		return
@@ -97,6 +101,10 @@ func (w *World) cmdCast(p *Player, args string) {
 	clean := strings.TrimSpace(args)
 	if clean == "" {
 		w.cmdSpells(p)
+		return
+	}
+	if w.tickCount-p.LastCastTick < 2 {
+		p.Send("Musisz złapać oddech przed rzuceniem kolejnego zaklęcia.")
 		return
 	}
 
@@ -138,6 +146,10 @@ func (w *World) cmdCast(p *Player, args string) {
 	// Resolve combat target before spending mana for offensive spell
 	var targetNPC *NPC
 	if sp.EffectKind == "damage" {
+		if r.IsDark() {
+			p.Send("W tych ciemnościach nie widzisz nikogo, w kogo mógłbyś wycelować zaklęcie.")
+			return
+		}
 		if targetQuery == "" {
 			if p.InCombat && p.CombatTarget != nil && p.CombatTarget.NPCRef != nil && p.CombatTarget.Alive {
 				targetNPC = p.CombatTarget.NPCRef
@@ -155,6 +167,7 @@ func (w *World) cmdCast(p *Player, args string) {
 		}
 	}
 
+	p.LastCastTick = w.tickCount
 	p.Resting = false
 	p.Meditating = false
 	w.cancelCounting(p, false)
@@ -249,7 +262,7 @@ func (w *World) cmdCast(p *Player, args string) {
 			roomMsg = "Nad dłonią %s rozbłyska jasne, magiczne światło."
 		}
 		p.Send(selfMsg)
-		r.Broadcast(fmt.Sprintf(roomMsg, p.Desc.ShortForm(pl.DOP, false)), p)
+		r.Broadcast(safeFmtString(roomMsg, p.Desc.ShortForm(pl.DOP, false)), p)
 		if wasDark && !r.IsDark() {
 			p.Send(r.FormatForPlayer(p))
 		}
@@ -270,7 +283,7 @@ func (w *World) cmdCast(p *Player, args string) {
 			roomMsg = "%s bierze głęboki oddech, a wokół jego dłoni migocze łagodna poświata."
 		}
 		p.Send(selfMsg)
-		r.BroadcastVisible(fmt.Sprintf(roomMsg, p.Desc.CapShort(pl.MIA)), p)
+		r.BroadcastVisible(safeFmtString(roomMsg, p.Desc.CapShort(pl.MIA)), p)
 
 	case "ward":
 		p.WardPower = 5 + magicPower/14
@@ -284,7 +297,7 @@ func (w *World) cmdCast(p *Player, args string) {
 			roomMsg = "Powietrze wokół %s zadrżało lekko, tworząc ledwie widoczną osłonę."
 		}
 		p.Send(selfMsg)
-		r.BroadcastVisible(fmt.Sprintf(roomMsg, p.Desc.ShortForm(pl.DOP, false)), p)
+		r.BroadcastVisible(safeFmtString(roomMsg, p.Desc.ShortForm(pl.DOP, false)), p)
 
 	case "damage":
 		dmg := 14 + magicPower/4 + rand.Intn(10)
@@ -297,8 +310,8 @@ func (w *World) cmdCast(p *Player, args string) {
 		if roomMsg == "" {
 			roomMsg = "Z dłoni %s wystrzeliwuje gwałtowne wyładowanie energii, uderzając w %s!"
 		}
-		p.Send(fmt.Sprintf(selfMsg, targetNPC.Desc.ShortForm(pl.BIE, false)))
-		r.BroadcastVisible(fmt.Sprintf(roomMsg,
+		p.Send(safeFmtString(selfMsg, targetNPC.Desc.ShortForm(pl.BIE, false)))
+		r.BroadcastVisible(safeFmtString(roomMsg,
 			p.Desc.ShortForm(pl.DOP, false), targetNPC.Desc.ShortForm(pl.BIE, false)), p)
 		if targetNPC.HP <= 0 {
 			w.handleDeath(p.Living, targetNPC.Living)
@@ -340,7 +353,7 @@ func (w *World) triggerParadoxBacklash(p *Player, sp SpellSpec) {
 	}
 	p.Send(selfMsg)
 	if p.Room != nil {
-		p.Room.BroadcastVisible(fmt.Sprintf(roomMsg, p.Desc.ShortForm(pl.DOP, false)), p)
+		p.Room.BroadcastVisible(safeFmtString(roomMsg, p.Desc.ShortForm(pl.DOP, false)), p)
 	}
 	if p.HP <= 0 {
 		w.handleDeath(nil, p.Living)

@@ -226,33 +226,52 @@ func CardinalWord(n int, gender Gender, c Case) string {
 	if ones == 0 {
 		return tWord
 	}
-	// Compound numerals like "dwadzieścia jeden" keep "jeden" in MIA/BIE.
-	if ones == 1 && !useObl {
+	// Compound numerals ending in 1 (21, 31, ...) always keep invariant "jeden".
+	if ones == 1 {
 		return tWord + " jeden"
 	}
-	return tWord + " " + smallCardinal(ones, gender, c)
+	// Compound masculine-personal numerals ending in 2..4 (22..24, 32..34, ...)
+	// take "dwóch"/"trzech"/"czterech" even in nominative ("dwudziestu dwóch").
+	onesCase := c
+	if gender == MeskiOs && c == MIA && ones >= 2 && ones <= 4 {
+		onesCase = DOP
+	}
+	return tWord + " " + smallCardinal(ones, gender, onesCase)
 }
 
 // FormatCounted renders a Polish item/object description with a Polish cardinal numeral
-// (or "wiele" when maxQuickCount > 0 && count > maxQuickCount).
+// (or "wiele"/"wielu" when maxQuickCount > 0 && count > maxQuickCount).
 func FormatCounted(desc *Descriptor, count int, c Case, maxQuickCount int, capitalize bool) string {
 	if desc == nil || count <= 0 {
 		return ""
 	}
+	g := desc.Gender()
 	var out string
 	if count == 1 {
 		out = desc.ShortForm(c, false)
 	} else if maxQuickCount > 0 && count > maxQuickCount {
 		if c == MIA || c == BIE {
-			out = "wiele " + desc.ShortForm(DOP, true)
+			if g == MeskiOs {
+				out = "wielu " + desc.ShortForm(DOP, true)
+			} else {
+				out = "wiele " + desc.ShortForm(DOP, true)
+			}
 		} else {
 			out = "wielu " + desc.ShortForm(c, true)
 		}
 	} else {
-		g := desc.Gender()
 		numWord := CardinalWord(count, g, c)
 		nounCase := c
-		if c == MIA || c == BIE {
+		if c == MIA {
+			if g == MeskiOs {
+				// 2..4 take "dwaj/trzej/czterej" + nominative plural; 5+ take genitive plural.
+				if count >= 5 {
+					nounCase = DOP
+				}
+			} else if !UsesNominativePlural(count) {
+				nounCase = DOP
+			}
+		} else if c == BIE {
 			if g == MeskiOs || !UsesNominativePlural(count) {
 				nounCase = DOP
 			}
@@ -267,20 +286,24 @@ func FormatCounted(desc *Descriptor, count int, c Case, maxQuickCount int, capit
 
 // FormatNounExact renders an exact numeric count with proper Polish noun declension.
 func FormatNounExact(n int, c Case, sg [6]string, plForms [6]string) string {
+	idx := int(c)
+	if idx < 0 || idx >= 6 {
+		idx = 0
+	}
 	absN := n
 	if absN < 0 {
 		absN = -absN
 	}
 	if absN == 1 {
-		return fmt.Sprintf("%d %s", n, sg[int(c)])
+		return fmt.Sprintf("%d %s", n, sg[idx])
 	}
 	if (c == MIA || c == BIE) && UsesNominativePlural(absN) {
-		return fmt.Sprintf("%d %s", n, plForms[int(c)])
+		return fmt.Sprintf("%d %s", n, plForms[idx])
 	}
 	if c == MIA || c == BIE {
 		return fmt.Sprintf("%d %s", n, plForms[int(DOP)])
 	}
-	return fmt.Sprintf("%d %s", n, plForms[int(c)])
+	return fmt.Sprintf("%d %s", n, plForms[idx])
 }
 
 // FormatFloorVerb returns "Leży tu" (singular / 5+ / wiele) or "Leżą tu" (2..4 within quick count).
@@ -329,7 +352,7 @@ var polishCardinalWords = map[string]int{
 }
 
 var polishAllWords = map[string]bool{
-	"wszystko": true, "wszystkie": true, "wszystkich": true, "wszystkimi": true, "caly": true, "cala": true, "cale": true, "all": true,
+	"wszystko": true, "wszystkie": true, "wszystkich": true, "wszystkimi": true,
 }
 
 // ParseCardinalPrefix extracts an optional leading quantity from a Polish object query

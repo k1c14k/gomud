@@ -8,19 +8,30 @@ import (
 	"strings"
 )
 
+// GMCPControl marks out-of-band Telnet GMCP negotiation events (cannot be spoofed by client payloads).
+type GMCPControl int
+
+const (
+	GMCPControlNone GMCPControl = iota
+	GMCPControlEnable
+	GMCPControlDisable
+)
+
 // GMCPMessage represents a single GMCP frame payload passed between internal/net and internal/game.
 type GMCPMessage struct {
+	Control GMCPControl
 	Package string
 	Data    []byte
 }
 
 // GMCPState tracks per-session GMCP negotiation, client info, subscribed packages, and deduplication cache.
 type GMCPState struct {
-	Enabled       bool
-	ClientName    string
-	ClientVersion string
-	Supports      map[string]int
-	lastSent      map[string]string
+	Enabled          bool
+	ClientName       string
+	ClientVersion    string
+	Supports         map[string]int
+	supportsExplicit bool
+	lastSent         map[string]string
 }
 
 func NewGMCPState() *GMCPState {
@@ -41,7 +52,10 @@ func (gs *GMCPState) SetSupports(entries []string, replace bool) {
 	if gs == nil {
 		return
 	}
-	if replace || gs.Supports == nil {
+	if replace {
+		gs.supportsExplicit = true
+		gs.Supports = make(map[string]int)
+	} else if gs.Supports == nil {
 		gs.Supports = make(map[string]int)
 	}
 	for _, entry := range entries {
@@ -55,10 +69,23 @@ func (gs *GMCPState) SetSupports(entries []string, replace bool) {
 			// Accept "Module 1", "Module 0" (0 disables)
 			if fields[1] == "0" {
 				delete(gs.Supports, mod)
+				gs.clearLastSentPrefix(mod)
 				continue
 			}
 		}
 		gs.Supports[mod] = ver
+	}
+}
+
+func (gs *GMCPState) clearLastSentPrefix(mod string) {
+	if gs == nil || gs.lastSent == nil || mod == "" {
+		return
+	}
+	for pkg := range gs.lastSent {
+		low := strings.ToLower(pkg)
+		if low == mod || strings.HasPrefix(low, mod+".") {
+			delete(gs.lastSent, pkg)
+		}
 	}
 }
 
@@ -71,13 +98,15 @@ func (gs *GMCPState) RemoveSupports(entries []string) {
 		if len(fields) == 0 {
 			continue
 		}
-		delete(gs.Supports, strings.ToLower(fields[0]))
+		mod := strings.ToLower(fields[0])
+		delete(gs.Supports, mod)
+		gs.clearLastSentPrefix(mod)
 	}
 }
 
 // Wants reports whether the client subscribed to pkg (or any of its dot-separated prefixes).
 // When GMCP is negotiated (IAC DO GMCP) but Core.Supports.Set has not been sent yet,
-// Core.* is always allowed and standard Mudlet packages are enabled once supported.
+// Core.* is always allowed and standard Mudlet packages are enabled by default.
 func (gs *GMCPState) Wants(pkg string) bool {
 	if gs == nil || !gs.Enabled {
 		return false
@@ -86,7 +115,7 @@ func (gs *GMCPState) Wants(pkg string) bool {
 	if strings.HasPrefix(low, "core.") {
 		return true
 	}
-	if len(gs.Supports) == 0 {
+	if !gs.supportsExplicit && len(gs.Supports) == 0 {
 		// Client enabled GMCP without sending Core.Supports.Set yet: allow default core/char/room/transport/comm
 		return true
 	}
@@ -332,8 +361,9 @@ func skillScaleLevel(val int) int {
 // RoomNum returns a deterministic, positive 31-bit room identifier (1..0x7fffffff)
 // compatible with Mudlet's signed 32-bit int TRoomDB::addRoom(int).
 func RoomNum(roomPath string) uint32 {
+	norm := strings.Trim(strings.TrimSuffix(strings.TrimSpace(roomPath), ".gms"), "/")
 	h := fnv.New32a()
-	_, _ = h.Write([]byte(strings.TrimSuffix(strings.TrimSpace(roomPath), ".gms")))
+	_, _ = h.Write([]byte(norm))
 	v := h.Sum32() & 0x7fffffff
 	if v == 0 {
 		return 1
@@ -397,7 +427,10 @@ func areaNameFromRoom(r *Room) string {
 		}
 	}
 	if len(parts) >= 3 {
-		sub := parts[2]
+		sub := parts[1]
+		if len(parts) >= 4 {
+			sub = parts[2]
+		}
 		subLabel := pl.Capitalize(strings.ReplaceAll(sub, "_", " "))
 		if dc != nil && dc.AreaLabels != nil {
 			if custom, ok := dc.AreaLabels[sub]; ok && custom != "" {
@@ -574,20 +607,21 @@ func (w *World) handleGMCPInput(p *Player, msg GMCPMessage) {
 	if p == nil || p.GMCP == nil {
 		return
 	}
-	pkg := strings.TrimSpace(msg.Package)
-	if pkg == "" {
-		return
-	}
-	// Special internal signal from Telnet when IAC DO GMCP is received
-	if pkg == "__enable__" {
+	// Out-of-band Telnet negotiation events (IAC DO/DONT GMCP)
+	switch msg.Control {
+	case GMCPControlEnable:
 		p.GMCP.Enable()
 		if p.State >= StatePlaying {
 			w.pushGMCPAll(p, true)
 		}
 		return
-	}
-	if pkg == "__disable__" {
+	case GMCPControlDisable:
 		p.GMCP.Enabled = false
+		return
+	}
+
+	pkg := strings.TrimSpace(msg.Package)
+	if pkg == "" {
 		return
 	}
 

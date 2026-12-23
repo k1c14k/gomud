@@ -38,7 +38,13 @@ func (sc *ShopConfig) BuyPrice(reg *CurrencyRegistry, it *Item) int {
 	if val <= 0 {
 		val = 10
 	}
-	return reg.ConvertValueToCurrency(val, sc.effectiveCurrency(reg), sc.BuyMult)
+	cur := sc.effectiveCurrency(reg)
+	buy := reg.ConvertBuyPrice(val, cur, sc.BuyMult)
+	// Ensure a shop never sells an item for <= what it pays to buy it back (prevents infinite money loops).
+	if sell := sc.SellPrice(reg, it); sell > 0 && buy <= sell {
+		buy = sell + 1
+	}
+	return buy
 }
 
 func (sc *ShopConfig) sellMultFor(it *Item) float64 {
@@ -56,7 +62,7 @@ func (sc *ShopConfig) SellPrice(reg *CurrencyRegistry, it *Item) int {
 	if it.Value <= 0 {
 		return 0
 	}
-	return reg.ConvertValueToCurrency(it.Value, sc.effectiveCurrency(reg), sc.sellMultFor(it))
+	return reg.ConvertSellPrice(it.Value, sc.effectiveCurrency(reg), sc.sellMultFor(it))
 }
 
 func (w *World) cmdShopList(p *Player) {
@@ -282,13 +288,25 @@ func (w *World) cmdShopSell(p *Player, query string) {
 	var sold []*Item
 	totalPrice := 0
 	premiumCount := 0
+	skippedNonEmpty := 0
 	for _, it := range toSell {
+		if it.IsContainer && len(it.Items) > 0 {
+			skippedNonEmpty++
+			if !sel.IsPlural {
+				p.Send(fmt.Sprintf("Najpierw opróżnij %s zanim spróbujesz to sprzedać.", it.Desc.ShortForm(pl.BIE, false)))
+				return
+			}
+			continue
+		}
 		price := r.Shop.SellPrice(reg, it)
 		if price <= 0 {
 			continue
 		}
 		if r.Shop.sellMultFor(it) >= 1.0 {
-			premiumCount++
+			if claimed, _ := it.Props["trade_exp_claimed"].(bool); !claimed {
+				it.Props["trade_exp_claimed"] = true
+				premiumCount++
+			}
 		}
 		p.RemoveItem(it)
 		store.AddItem(it)
@@ -296,7 +314,11 @@ func (w *World) cmdShopSell(p *Player, query string) {
 		totalPrice += price
 	}
 	if len(sold) == 0 {
-		p.Send("Handlarz nie jest zainteresowany kupnem tego towaru.")
+		if skippedNonEmpty > 0 {
+			p.Send("Nie możesz sprzedać niepustych pojemników — najpierw wyjmij ich zawartość.")
+		} else {
+			p.Send("Handlarz nie jest zainteresowany kupnem tego towaru.")
+		}
 		return
 	}
 

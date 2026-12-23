@@ -159,6 +159,8 @@ func (w *World) cmdPubBuyTakeaway(p *Player, query string) {
 			p.SpendCurrency(cur, tf.Price)
 			p.Send(fmt.Sprintf("Kupujesz na wynos %s za %s.", it.Desc.ShortForm(pl.BIE, false), reg.FormatExactCurrency(cur, tf.Price, pl.BIE)))
 			r.BroadcastVisible(fmt.Sprintf("%s kupuje na wynos %s.", p.Desc.CapShort(pl.MIA), it.Desc.ShortForm(pl.BIE, false)), p)
+			w.pushGMCPCharMoney(p, false)
+			w.pushGMCPCharVitals(p, false)
 			return
 		}
 	}
@@ -166,6 +168,10 @@ func (w *World) cmdPubBuyTakeaway(p *Player, query string) {
 	// 2. Takeaway drink in vessel
 	for _, dr := range r.Pub.Drinks {
 		if pl.Normalize(dr.NomName) == nq || pl.Normalize(dr.GenitiveName) == nq || strings.Contains(pl.Normalize(dr.VesselDesc), nq) {
+			if dr.TakeawayPrice <= 0 || dr.TakeawayLiters <= 0 {
+				p.Send("Tego napoju nie sprzedajemy na wynos.")
+				return
+			}
 			if p.GetCurrency(cur) < dr.TakeawayPrice {
 				p.Send(fmt.Sprintf("Nie stać cię — potrzebujesz %s.", reg.FormatExactCurrency(cur, dr.TakeawayPrice, pl.DOP)))
 				return
@@ -173,18 +179,18 @@ func (w *World) cmdPubBuyTakeaway(p *Player, query string) {
 			it := NewItem(w.nextID("drink"), "pub_drink", nil)
 			if dr.TakeawayLiters >= 4 {
 				it.Desc.SetName(pl.NewNounForms(
-					[]string{"bańka", "bańki", "bańce", "bańkę", "bańką", "bańce"},
-					[]string{"bańki", "baniek", "bańkom", "bańki", "bańkami", "bańkach"},
-					pl.Zenski,
+					[]string{"gąsiorek", "gąsiorka", "gąsiorkowi", "gąsiorek", "gąsiorkiem", "gąsiorku"},
+					[]string{"gąsiorki", "gąsiorków", "gąsiorkom", "gąsiorki", "gąsiorkami", "gąsiorkach"},
+					pl.MeskiNosNzyw,
 				))
-				it.Desc.AddAdjective("metalowy", "metalowi")
+				it.Desc.AddAdjective("podróżny", "podróżni")
 			} else {
 				it.Desc.SetName(pl.NewNounForms(
-					[]string{"manierka", "manierki", "manierce", "manierkę", "manierką", "manierce"},
-					[]string{"manierki", "manierek", "manierkom", "manierki", "manierkami", "manierkach"},
-					pl.Zenski,
+					[]string{"bukłak", "bukłaka", "bukłakowi", "bukłak", "bukłakiem", "bukłaku"},
+					[]string{"bukłaki", "bukłaków", "bukłakom", "bukłaki", "bukłakami", "bukłakach"},
+					pl.MeskiNosNzyw,
 				))
-				it.Desc.AddAdjective("wojskowy", "wojskowi")
+				it.Desc.AddAdjective("podróżny", "podróżni")
 			}
 			it.Desc.AddName(pl.NewNounForms(
 				[]string{dr.NomName, dr.GenitiveName, dr.NomName, dr.NomName, dr.NomName, dr.NomName},
@@ -192,7 +198,7 @@ func (w *World) cmdPubBuyTakeaway(p *Player, query string) {
 				dr.Gender,
 			))
 			it.Long = dr.VesselDesc
-			it.Value = dr.TakeawayPrice / 2
+			it.Value = (dr.TakeawayPrice * reg.GetSystem(cur).BaseValuePerUnit) / 2
 			it.Weight = dr.TakeawayLiters * 1000
 			it.Volume = dr.TakeawayLiters * 500
 			it.IsDrink = true
@@ -211,6 +217,8 @@ func (w *World) cmdPubBuyTakeaway(p *Player, query string) {
 			p.SpendCurrency(cur, dr.TakeawayPrice)
 			p.Send(fmt.Sprintf("Kupujesz na wynos %s (%s) za %s.", it.Desc.ShortForm(pl.BIE, false), dr.NomName, reg.FormatExactCurrency(cur, dr.TakeawayPrice, pl.BIE)))
 			r.BroadcastVisible(fmt.Sprintf("%s kupuje na wynos %s.", p.Desc.CapShort(pl.MIA), it.Desc.ShortForm(pl.BIE, false)), p)
+			w.pushGMCPCharMoney(p, false)
+			w.pushGMCPCharVitals(p, false)
 			return
 		}
 	}

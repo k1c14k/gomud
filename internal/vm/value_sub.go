@@ -1,13 +1,25 @@
 package vm
 
-import "github.com/sirupsen/logrus"
+import (
+	"fmt"
 
-func subtract(a Value, b Value) Value {
+	"github.com/sirupsen/logrus"
+)
+
+func subtractSafe(a Value, b Value) (Value, error) {
 	if na, ok := UnwrapNumber(a); ok {
 		if nb, ok := UnwrapNumber(b); ok {
-			return NewNumberValue(na - nb)
+			return NewNumberValue(na - nb), nil
 		}
 	}
-	logrus.Panic("Subtraction not supported between ", a, " and ", b)
-	return nil
+	return nil, fmt.Errorf("subtraction not supported between %T and %T", a, b)
+}
+
+func subtract(a Value, b Value) Value {
+	v, err := subtractSafe(a, b)
+	if err != nil {
+		logrus.Panic(err.Error())
+		return nil
+	}
+	return v
 }

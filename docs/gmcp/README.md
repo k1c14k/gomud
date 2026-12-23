@@ -41,12 +41,12 @@ Formalna, maszynowa definicja wszystkich pakietów znajduje się w [`schema.json
 ## 3. Pakiety Serwer → Klient
 
 ### `Char.Info`
-Podstawowa tożsamość postaci i kod bieżącej domeny (`pz`, `wr`, `na`, ...).
+Podstawowa tożsamość postaci i kod bieżącej domeny wyodrębniony ze ścieżki pokoju.
 ```json
 {
   "name": "Marek",
   "gender": "male",
-  "domain": "pz"
+  "domain": "kraina"
 }
 ```
 
@@ -128,7 +128,7 @@ Pakiet projektowany bezpośrednio pod **Mudlet Generic Mapper**.
 - Gdy `dark: true`, serwer nie zdradza nazwy pokoju (`"Ciemność"`), wyjść ani szczegółów.
 ```json
 {
-  "num": 2847190421,
+  "num": 1847190421,
   "id": "kraina/miasto/rynek/plac",
   "name": "Plac Centralny",
   "domain": "kraina",
@@ -137,7 +137,7 @@ Pakiet projektowany bezpośrednio pod **Mudlet Generic Mapper**.
   "dark": false,
   "exits": {
     "n": 1419823110,
-    "s": 3918273645,
+    "s": 1918273645,
     "w": 982341211,
     "e": 1122334455
   },
@@ -160,7 +160,7 @@ Opisowa pora dnia oraz bieżąca pogoda regionalna dla krainy, w której przebyw
 Lista widocznych w lokacji graczy, żywych NPC-ów (z opisową kondycją) oraz stojących pojazdów.
 ```json
 {
-  "room_num": 3918273645,
+  "room_num": 1918273645,
   "players": [
     { "name": "Ania", "resting": true }
   ],
@@ -240,7 +240,7 @@ end)
 
 Samo włączenie GMCP w Mudlecie odbiera pakiety `gmcp.Room.Info`, ale domyślny `generic_mapper` nie rysuje z nich mapy automatycznie. Zainstaluj gotową paczkę [`gomud-mapper.mpackage`](./gomud-mapper.mpackage) (lub źródłowy [`gomud-mapper.xml`](./gomud-mapper.xml)):
 
-1. W Mudlecie otwórz **Package Manager** (ikona pudełka) → **Install** → wybierz `docs/gmcp/gomud-mapper.mpackage` (albo wpisz w linii poleceń Mudleta: `lua installPackage("/home/marek/herdr-workspace/gomud/docs/gmcp/gomud-mapper.mpackage")`).
+1. W Mudlecie otwórz **Package Manager** (ikona pudełka) → **Install** → wybierz `docs/gmcp/gomud-mapper.mpackage` (albo wpisz w linii poleceń Mudleta: `lua installPackage("/sciezka/do/gomud/docs/gmcp/gomud-mapper.mpackage")`).
 2. Paczka automatycznie:
    - subskrybuje moduły GMCP (`Core`, `Char`, `Room`, `Transport`, `Comm`),
    - tworzy krainy/obszary (`r.area`), dodaje odwiedzane lokacje z automatycznymi współrzędnymi `(x, y, z)` i bez nakładania się pokoi,

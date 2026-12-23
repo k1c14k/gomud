@@ -147,7 +147,13 @@ end
 
 function gomud_mapper.onRoomInfo()
   local r = gmcp and gmcp.Room and gmcp.Room.Info
-  if not r or r.dark or not r.num or r.num < 1 then return end
+  if not r then return end
+  if r.dark then
+    gomud_mapper.lastRoom = nil
+    gomud_mapper.lastExits = nil
+    return
+  end
+  if not r.num or r.num < 1 then return end
 
   ensureEnvs()
 
@@ -197,7 +203,7 @@ function gomud_mapper.onRoomInfo()
             local tExits = gomud_mapper.knownExits[target]
             local existing = getRoomExits(target) or {}
             local revLong = LONG_DIR[rev] or rev
-            if (tExits and tExits[rev] == r.num) or not existing[revLong] then
+            if (tExits and tExits[rev] == r.num) or (not tExits and not existing[revLong]) then
               setExitStub(target, rev, false)
               setExit(target, r.num, rev)
             end

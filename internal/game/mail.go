@@ -4,10 +4,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -15,6 +16,11 @@ const (
 	MailRead   = 1
 	MailNew    = 2
 	MailUnread = 3
+
+	MaxMailboxMessages  = 100
+	MaxMailSubjectRunes = 120
+	MaxMailBodyRunes    = 4000
+	MaxMailBodyLines    = 80
 )
 
 type MailMessage struct {
@@ -31,68 +37,20 @@ type Mailbox struct {
 }
 
 type MailService struct {
-	dir string
+	dir         string
+	mu          sync.RWMutex
+	statusCache map[string]int
 }
 
 func NewMailService(dir string) *MailService {
-	return &MailService{dir: dir}
+	return &MailService{
+		dir:         dir,
+		statusCache: make(map[string]int),
+	}
 }
 
-func (ms *MailService) mailboxPath(username string) string {
-	safe := strings.ToLower(strings.TrimSpace(username))
-	return filepath.Join(ms.dir, safe+".json")
-}
-
-func (ms *MailService) Load(username string) (*Mailbox, error) {
-	b, err := os.ReadFile(ms.mailboxPath(username))
-	if err != nil {
-		if os.IsNotExist(err) {
-			return &Mailbox{}, nil
-		}
-		return nil, err
-	}
-	var mb Mailbox
-	if err := json.Unmarshal(b, &mb); err != nil {
-		return nil, err
-	}
-	return &mb, nil
-}
-
-func (ms *MailService) Save(username string, mb *Mailbox) error {
-	if err := os.MkdirAll(ms.dir, 0o755); err != nil {
-		return err
-	}
-	b, err := json.MarshalIndent(mb, "", "  ")
-	if err != nil {
-		return err
-	}
-	path := ms.mailboxPath(username)
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
-}
-
-func (ms *MailService) Send(from, to, subject, body string) error {
-	mb, err := ms.Load(to)
-	if err != nil {
-		return err
-	}
-	mb.Messages = append(mb.Messages, MailMessage{
-		From:    from,
-		Subject: subject,
-		Body:    body,
-		SentAt:  time.Now(),
-		Read:    false,
-		New:     true,
-	})
-	return ms.Save(to, mb)
-}
-
-func (ms *MailService) QueryStatus(username string) int {
-	mb, err := ms.Load(username)
-	if err != nil || len(mb.Messages) == 0 {
+func computeMailboxStatus(mb *Mailbox) int {
+	if mb == nil || len(mb.Messages) == 0 {
 		return MailNone
 	}
 	hasUnread := false
@@ -108,6 +66,119 @@ func (ms *MailService) QueryStatus(username string) int {
 		return MailUnread
 	}
 	return MailRead
+}
+
+func (ms *MailService) setCachedStatus(username string, status int) {
+	key := strings.ToLower(strings.TrimSpace(username))
+	if key == "" {
+		return
+	}
+	ms.mu.Lock()
+	if ms.statusCache == nil {
+		ms.statusCache = make(map[string]int)
+	}
+	ms.statusCache[key] = status
+	ms.mu.Unlock()
+}
+
+func (ms *MailService) InvalidateCache(username string) {
+	key := strings.ToLower(strings.TrimSpace(username))
+	ms.mu.Lock()
+	delete(ms.statusCache, key)
+	ms.mu.Unlock()
+}
+
+func (ms *MailService) Load(username string) (*Mailbox, error) {
+	path, err := safeUsernameJSONPath(ms.dir, username)
+	if err != nil {
+		return nil, err
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			ms.setCachedStatus(username, MailNone)
+			return &Mailbox{}, nil
+		}
+		return nil, err
+	}
+	var mb Mailbox
+	if err := json.Unmarshal(b, &mb); err != nil {
+		return nil, err
+	}
+	ms.setCachedStatus(username, computeMailboxStatus(&mb))
+	return &mb, nil
+}
+
+func (ms *MailService) Save(username string, mb *Mailbox) error {
+	path, err := safeUsernameJSONPath(ms.dir, username)
+	if err != nil {
+		return err
+	}
+	b, err := json.MarshalIndent(mb, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := writeFileAtomicSync(ms.dir, path, b); err != nil {
+		return err
+	}
+	ms.setCachedStatus(username, computeMailboxStatus(mb))
+	return nil
+}
+
+func (ms *MailService) Send(from, to, subject, body string) error {
+	if !isValidUsername(strings.TrimSpace(to)) {
+		return errInvalidUsername
+	}
+	mb, err := ms.Load(to)
+	if err != nil {
+		return err
+	}
+	if len(mb.Messages) >= MaxMailboxMessages {
+		return fmt.Errorf("skrzynka pocztowa odbiorcy jest pełna")
+	}
+	cleanSubj := SanitizeUserText(subject, MaxMailSubjectRunes)
+	if cleanSubj == "" {
+		cleanSubj = "(bez tematu)"
+	}
+	cleanLines := strings.Split(body, "\n")
+	if len(cleanLines) > MaxMailBodyLines {
+		cleanLines = cleanLines[:MaxMailBodyLines]
+	}
+	for i, l := range cleanLines {
+		cleanLines[i] = SanitizeUserText(l, 240)
+	}
+	cleanBody := strings.Join(cleanLines, "\n")
+	if utf8.RuneCountInString(cleanBody) > MaxMailBodyRunes {
+		cleanBody = string([]rune(cleanBody)[:MaxMailBodyRunes])
+	}
+	mb.Messages = append(mb.Messages, MailMessage{
+		From:    SanitizeUserText(from, 32),
+		Subject: cleanSubj,
+		Body:    cleanBody,
+		SentAt:  time.Now(),
+		Read:    false,
+		New:     true,
+	})
+	return ms.Save(to, mb)
+}
+
+func (ms *MailService) QueryStatus(username string) int {
+	key := strings.ToLower(strings.TrimSpace(username))
+	if !isValidUsername(key) {
+		return MailNone
+	}
+	ms.mu.RLock()
+	if st, ok := ms.statusCache[key]; ok {
+		ms.mu.RUnlock()
+		return st
+	}
+	ms.mu.RUnlock()
+
+	mb, err := ms.Load(key)
+	if err != nil {
+		return MailNone
+	}
+	return computeMailboxStatus(mb)
 }
 
 func (w *World) notifyPlayerMail(p *Player) {
@@ -186,6 +257,7 @@ func (w *World) cmdMailRead(p *Player, arg string) bool {
 	msg.Read = true
 	msg.New = false
 	_ = w.Mail.Save(p.Username, mb)
+	w.pushGMCPCharStatus(p, false)
 
 	var b strings.Builder
 	b.WriteString("-------------------------------------------------------------\n")
@@ -220,6 +292,7 @@ func (w *World) cmdMailDelete(p *Player, arg string) {
 	}
 	mb.Messages = append(mb.Messages[:num-1], mb.Messages[num:]...)
 	_ = w.Mail.Save(p.Username, mb)
+	w.pushGMCPCharStatus(p, false)
 	p.Send(fmt.Sprintf("Usunięto list nr %d.", num))
 }
 
@@ -238,8 +311,8 @@ func (w *World) cmdMailForward(p *Player, args string) {
 		p.Send("Podaj poprawny numer listu.")
 		return
 	}
-	target := parts[1]
-	if !w.Accounts.Exists(target) {
+	target := strings.TrimSpace(parts[1])
+	if !isValidUsername(target) || !w.Accounts.Exists(target) {
 		p.Send(fmt.Sprintf("Kurier nie zna nikogo o imieniu %q.", target))
 		return
 	}
@@ -249,8 +322,8 @@ func (w *World) cmdMailForward(p *Player, args string) {
 		return
 	}
 	orig := mb.Messages[num-1]
-	if err := w.Mail.Send(p.Username, target, "Fwd: "+orig.Subject, orig.Body); err != nil {
-		p.Send("Nie udało się przesłać listu.")
+	if err := w.Mail.Send(p.Username, target, "Przekazano: "+orig.Subject, orig.Body); err != nil {
+		p.Send("Nie udało się przesłać listu: " + err.Error())
 		return
 	}
 	p.Send(fmt.Sprintf("Przekazano list nr %d kurierowi dla %s.", num, target))
@@ -260,6 +333,7 @@ func (w *World) cmdMailForward(p *Player, args string) {
 			notifyMsg = w.Config.MailNotifyMsg
 		}
 		online.Send(notifyMsg)
+		w.pushGMCPCharStatus(online, false)
 	}
 }
 
@@ -273,7 +347,7 @@ func (w *World) cmdMailComposeStart(p *Player, recipient string) {
 		p.Send("Do kogo chcesz napisać? Użycie: napisz <gracz>")
 		return
 	}
-	if !w.Accounts.Exists(recipient) {
+	if !isValidUsername(recipient) || !w.Accounts.Exists(recipient) {
 		p.Send(fmt.Sprintf("Kurier nie zna nikogo o imieniu %q.", recipient))
 		return
 	}
@@ -292,10 +366,11 @@ func (w *World) handleMailInput(p *Player, line string) {
 	}
 	switch p.State {
 	case StateMailSubject:
-		if trimmed == "" {
-			trimmed = "(bez tematu)"
+		cleanSubj := SanitizeUserText(trimmed, MaxMailSubjectRunes)
+		if cleanSubj == "" {
+			cleanSubj = "(bez tematu)"
 		}
-		p.MailDraft.Subject = trimmed
+		p.MailDraft.Subject = cleanSubj
 		p.State = StateMailBody
 		p.Send("Wpisz treść wiadomości. Zakończ pojedynczą kropką '.' w nowej linii (lub ~q aby anulować):")
 	case StateMailBody:
@@ -306,7 +381,7 @@ func (w *World) handleMailInput(p *Player, line string) {
 			p.MailDraft = nil
 			p.State = StatePlaying
 			if err := w.Mail.Send(p.Username, recip, subj, body); err != nil {
-				p.Send("Błąd podczas wysyłania listu.")
+				p.Send("Błąd podczas wysyłania listu: " + err.Error())
 				return
 			}
 			p.Send(fmt.Sprintf("List do %s (temat: %q) został nadany pocztą kurierską.", recip, subj))
@@ -316,9 +391,14 @@ func (w *World) handleMailInput(p *Player, line string) {
 					notifyMsg = w.Config.MailNotifyMsg
 				}
 				online.Send(notifyMsg)
+				w.pushGMCPCharStatus(online, false)
 			}
 			return
 		}
-		p.MailDraft.Lines = append(p.MailDraft.Lines, line)
+		if len(p.MailDraft.Lines) >= MaxMailBodyLines {
+			p.Send("Osiągnięto maksymalną długość listu. Zakończ kropką '.' lub anuluj przez ~q.")
+			return
+		}
+		p.MailDraft.Lines = append(p.MailDraft.Lines, SanitizeUserText(line, 240))
 	}
 }

@@ -63,7 +63,7 @@ func QuoteExchange(reg *CurrencyRegistry, fromCoin, toCoin *CoinSpec, amount int
 	toSys := reg.GetSystem(toCoin.SystemID)
 	rate = ExchangeEffectiveRate(haggleSkill)
 
-	baseVal := float64(amount*fromCoin.UnitsInSystem*fromSys.BaseValuePerUnit) * rate
+	baseVal := float64(amount) * float64(fromCoin.UnitsInSystem) * float64(fromSys.BaseValuePerUnit) * rate
 	receivedBaseUnits = int(math.Floor(baseVal / float64(toSys.BaseValuePerUnit)))
 	if receivedBaseUnits < 0 {
 		receivedBaseUnits = 0
@@ -149,6 +149,10 @@ func (w *World) cmdExchange(p *Player, args string) {
 		p.Send("Nie możesz teraz wymieniać pieniędzy — walczysz!")
 		return
 	}
+	if p.MentalFatiguePct() >= 96 {
+		p.Send("Jesteś zbyt wyczerpany psychicznie, by prowadzić teraz targi i przeliczać waluty.")
+		return
+	}
 	reg := activeCurrencies(w)
 	ec := r.Exchange
 	title := ec.BrokerTitle
@@ -212,7 +216,11 @@ func (w *World) cmdExchange(p *Player, args string) {
 	haggle := p.Skill(SkillHaggle)
 	receivedUnits, rate := QuoteExchange(reg, fromCoin, toCoin, qty, haggle)
 	if receivedUnits <= 0 {
-		minNeed := int(math.Ceil(float64(reg.GetSystem(toCoin.SystemID).BaseValuePerUnit) / (float64(fromCoin.UnitsInSystem*reg.GetSystem(fromCoin.SystemID).BaseValuePerUnit) * rate)))
+		denom := float64(fromCoin.UnitsInSystem) * float64(reg.GetSystem(fromCoin.SystemID).BaseValuePerUnit) * rate
+		minNeed := 1
+		if denom > 0 {
+			minNeed = int(math.Ceil(float64(reg.GetSystem(toCoin.SystemID).BaseValuePerUnit) / denom))
+		}
 		if minNeed < 1 {
 			minNeed = 1
 		}
@@ -235,14 +243,9 @@ func (w *World) cmdExchange(p *Player, args string) {
 	w.cancelCounting(p, false)
 	p.AddFatigue(0, 20)
 
-	if haggle < 100 {
-		p.SetSkill(SkillHaggle, haggle+1)
-	}
-
 	p.Send(fmt.Sprintf("Po krótkim targowaniu wymieniasz u %s %s na %s.",
 		title, fromCoin.FormatExact(qty, pl.BIE), FormatCoinAmounts(payout, pl.BIE)))
 	r.BroadcastVisible(fmt.Sprintf("%s dobija cichej wymiany walut.", p.Desc.CapShort(pl.MIA)), p)
 	w.pushGMCPCharMoney(p, false)
-	w.pushGMCPCharStats(p, false)
 	w.pushGMCPCharVitals(p, false)
 }

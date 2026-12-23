@@ -18,6 +18,7 @@ const (
 	StatePlaying
 	StateMailSubject
 	StateMailBody
+	StateDisconnected
 )
 
 type MailDraft struct {
@@ -33,9 +34,13 @@ type Player struct {
 	PasswordSalt string
 	WizardLevel  int
 
-	State      SessionState
-	PendingPwd string
-	MailDraft  *MailDraft
+	State           SessionState
+	PendingPwd      string
+	PendingLoginKey string
+	LoginAttempts   int
+	LastCastTick    int
+	LastAttackTick  int
+	MailDraft       *MailDraft
 	Counting      *CountTask
 	Flags         map[string]int
 	Honor         int
@@ -65,14 +70,16 @@ func NewPlayerSession(w *World, inCh, outCh chan string) *Player {
 	liv.IsPlayer = true
 	liv.WorldRef = w
 	p := &Player{
-		Living: liv,
-		State:  StateAskName,
-		Flags:  make(map[string]int),
-		Vaults: make(map[string][]SavedItem),
-		GMCP:   NewGMCPState(),
-		inCh:   inCh,
-		outCh:  outCh,
-		world:  w,
+		Living:         liv,
+		State:          StateAskName,
+		LastCastTick:   -10,
+		LastAttackTick: -10,
+		Flags:          make(map[string]int),
+		Vaults:         make(map[string][]SavedItem),
+		GMCP:           NewGMCPState(),
+		inCh:           inCh,
+		outCh:          outCh,
+		world:          w,
 	}
 	liv.PlayerRef = p
 	p.SetSkill(SkillDefence, 20)
@@ -158,6 +165,18 @@ func (p *Player) Disconnect() {
 		}
 		p.outMu.Unlock()
 	})
+}
+
+func (p *Player) hasItemInInventory(target *Item) bool {
+	if target == nil {
+		return false
+	}
+	for _, it := range p.Inventory {
+		if it == target || it.Contains(target) {
+			return true
+		}
+	}
+	return false
 }
 
 func (p *Player) InspectText() string {

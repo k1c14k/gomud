@@ -6,9 +6,26 @@ import (
 	"strconv"
 )
 
+const maxParseDepth = 256
+
 // Parser translates a stream of lexical tokens into a GMSL AST using recursive descent and Pratt expression parsing.
 type Parser struct {
-	l *lexer.Lexer
+	l     *lexer.Lexer
+	depth int
+}
+
+func (p *Parser) enterDepth(tok *lexer.Token) error {
+	p.depth++
+	if p.depth > maxParseDepth {
+		return newParseError(tok, fmt.Sprintf("maximum nesting depth (%d) exceeded", maxParseDepth))
+	}
+	return nil
+}
+
+func (p *Parser) leaveDepth() {
+	if p.depth > 0 {
+		p.depth--
+	}
 }
 
 // NewParser creates a new Parser reading from the provided Lexer.
@@ -221,9 +238,14 @@ func (p *Parser) parseFunctionDeclaration() (FunctionDeclaration, error) {
 }
 
 func (p *Parser) parseBlock() ([]Statement, error) {
-	if _, err := p.expect(lexer.OpenBraceToken); err != nil {
+	openTok, err := p.expect(lexer.OpenBraceToken)
+	if err != nil {
 		return nil, err
 	}
+	if err := p.enterDepth(openTok); err != nil {
+		return nil, err
+	}
+	defer p.leaveDepth()
 	var stmts []Statement
 	for {
 		cur := p.peek()
@@ -272,6 +294,21 @@ func (p *Parser) parseStatement() (Statement, error) {
 			return nil, newParseError(tok, fmt.Sprintf("expected IdentifierToken on left side of assignment, got %s", tok))
 		}
 		return p.parseExpressionOrAssignStatement()
+	case lexer.TypeToken:
+		if p.peek2().Typ == lexer.OpenParenToken {
+			p.next() // consume type keyword (e.g. int, string, bool)
+			p.next() // consume '('
+			args, err := p.parseCallArgs()
+			if err != nil {
+				return nil, err
+			}
+			return &CallExpression{
+				token:     tok,
+				Name:      Identifier{token: tok, Value: tok.GetRawValue()},
+				Arguments: args,
+			}, nil
+		}
+		return nil, newParseError(tok, fmt.Sprintf("unexpected type token in expression: %s", tok))
 	case lexer.IdentifierToken:
 		return p.parseIdentifierStatement()
 	default:
@@ -548,24 +585,20 @@ func (p *Parser) parseReturnStatement() (Statement, error) {
 	return &ReturnStatement{token: retTok, value: val}, nil
 }
 
-// Operator precedence table (higher binds tighter).
+// Operator precedence table (higher binds tighter, matching Go precedence for & and | vs comparisons).
 func binaryPrecedence(typ lexer.TokenType) int {
 	switch typ {
 	case lexer.OrToken:
 		return 10
 	case lexer.AndToken:
 		return 20
-	case lexer.BitOrToken:
-		return 30
-	case lexer.BitAndToken:
-		return 40
 	case lexer.EqualToken, lexer.NotEqualToken:
 		return 50
 	case lexer.LessToken, lexer.LessEqualToken, lexer.GreaterToken, lexer.GreaterEqualToken:
 		return 60
-	case lexer.AddToken, lexer.SubtractToken:
+	case lexer.AddToken, lexer.SubtractToken, lexer.BitOrToken:
 		return 70
-	case lexer.MultiplyToken, lexer.DivideToken, lexer.ModuloToken:
+	case lexer.MultiplyToken, lexer.DivideToken, lexer.ModuloToken, lexer.BitAndToken:
 		return 80
 	default:
 		return 0
@@ -573,6 +606,11 @@ func binaryPrecedence(typ lexer.TokenType) int {
 }
 
 func (p *Parser) parseExpression(minPrec int) (Expression, error) {
+	if err := p.enterDepth(p.peek()); err != nil {
+		return nil, err
+	}
+	defer p.leaveDepth()
+
 	left, err := p.parseUnary()
 	if err != nil {
 		return nil, err
@@ -627,7 +665,7 @@ func (p *Parser) parsePostfix() (Expression, error) {
 			}
 			dotTok := p.next()
 			methodTok := p.peek()
-			if methodTok.Typ != lexer.IdentifierToken {
+			if methodTok.Typ != lexer.IdentifierToken && methodTok.Typ != lexer.ContextToken && methodTok.Typ != lexer.TypeToken {
 				return nil, newParseError(methodTok, fmt.Sprintf("expected identifier after '.', got %s", methodTok))
 			}
 			p.next()
@@ -673,6 +711,10 @@ func (p *Parser) parsePostfix() (Expression, error) {
 
 func (p *Parser) parsePrimary() (Expression, error) {
 	tok := p.peek()
+	if err := p.enterDepth(tok); err != nil {
+		return nil, err
+	}
+	defer p.leaveDepth()
 	switch tok.Typ {
 	case lexer.StringToken:
 		p.next()
@@ -703,6 +745,21 @@ func (p *Parser) parsePrimary() (Expression, error) {
 			token:   tok,
 			Context: Identifier{token: tok, Value: tok.GetRawValue()},
 		}, nil
+	case lexer.TypeToken:
+		if p.peek2().Typ == lexer.OpenParenToken {
+			p.next() // consume type keyword (e.g. int, string, bool)
+			p.next() // consume '('
+			args, err := p.parseCallArgs()
+			if err != nil {
+				return nil, err
+			}
+			return &CallExpression{
+				token:     tok,
+				Name:      Identifier{token: tok, Value: tok.GetRawValue()},
+				Arguments: args,
+			}, nil
+		}
+		return nil, newParseError(tok, fmt.Sprintf("unexpected type token in expression: %s", tok))
 	case lexer.IdentifierToken:
 		p.next()
 		if p.peek().Typ == lexer.OpenParenToken {

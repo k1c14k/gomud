@@ -52,7 +52,10 @@ func newClassFromPath(mudlibPath string, name string) (*Class, error) {
 		return nil, fmt.Errorf("error compiling class %q (%s): %w", name, path, err)
 	}
 
-	methods := NewMethodsFromAssembly(aOut)
+	methods, err := NewMethodsFromAssemblySafe(aOut)
+	if err != nil {
+		return nil, fmt.Errorf("error linking class %q (%s): %w", name, path, err)
+	}
 	_, hasInitFields := methods["__init_fields__"]
 
 	return &Class{

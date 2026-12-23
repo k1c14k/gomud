@@ -6,7 +6,10 @@ import (
 	"github.com/sirupsen/logrus"
 )
 
-const maxCallDepth = 128
+const (
+	maxCallDepth        = 128
+	maxExecutionSteps   = 200000
+)
 
 type RegisterType int
 
@@ -28,14 +31,17 @@ type ExecutionFrame struct {
 	contextProvider ContextProvider
 	self            *Object
 	depth           int
+	steps           *int
 }
 
 func NewExecutionFrame(contextProvider ContextProvider) *ExecutionFrame {
+	steps := 0
 	return &ExecutionFrame{
 		registers:       make([]Value, 32),
 		valueStack:      *NewValueStack(),
 		programCounter:  0,
 		contextProvider: contextProvider,
+		steps:           &steps,
 	}
 }
 
@@ -51,11 +57,19 @@ func (ef *ExecutionFrame) ensureRegister(idx int) {
 	}
 }
 
-func (ef *ExecutionFrame) GetFromStringPool(index int) string {
+func (ef *ExecutionFrame) getFromStringPool(index int) (string, error) {
 	if index < 0 || index >= len(ef.stringPool) {
-		logrus.Panic("String pool index out of range")
+		return "", fmt.Errorf("string pool index %d out of range (len=%d)", index, len(ef.stringPool))
 	}
-	return ef.stringPool[index]
+	return ef.stringPool[index], nil
+}
+
+func (ef *ExecutionFrame) GetFromStringPool(index int) string {
+	s, err := ef.getFromStringPool(index)
+	if err != nil {
+		logrus.Panic(err.Error())
+	}
+	return s
 }
 
 func (ef *ExecutionFrame) getObjectFromContext(name string) (ObjectValue, error) {
@@ -81,10 +95,10 @@ func (ef *ExecutionFrame) GetObjectFromContext(name string) ObjectValue {
 }
 
 func (ef *ExecutionFrame) call(object ObjectValue, method Value) error {
-	return ef.callWithArgs(object, method, -1, false)
+	return ef.callWithArgs(object, method, -1, false, false)
 }
 
-func (ef *ExecutionFrame) callWithArgs(object ObjectValue, method Value, argCount int, discardResult bool) error {
+func (ef *ExecutionFrame) callWithArgs(object ObjectValue, method Value, argCount int, discardResult bool, requireValue bool) error {
 	if ef.depth >= maxCallDepth {
 		return fmt.Errorf("maximum call depth (%d) exceeded", maxCallDepth)
 	}
@@ -104,11 +118,19 @@ func (ef *ExecutionFrame) callWithArgs(object ObjectValue, method Value, argCoun
 		return fmt.Errorf("method %q not found on class %q", methodName, cls.name)
 	}
 
+	if ef.steps == nil {
+		steps := 0
+		ef.steps = &steps
+	}
+
 	switch m := m.(type) {
 	case *vmMethod:
 		expected := m.GetArgumentCount()
 		if argCount >= 0 && argCount != expected {
 			return fmt.Errorf("method %q on class %q expects %d arguments, got %d", methodName, cls.name, expected, argCount)
+		}
+		if requireValue && !discardResult && m.GetReturnValueCount() != 1 {
+			return fmt.Errorf("method %q on class %q returns %d values, cannot be used as expression", methodName, cls.name, m.GetReturnValueCount())
 		}
 		if ef.valueStack.pos < expected {
 			return fmt.Errorf("not enough arguments for method %q on class %q: need %d, have %d", methodName, cls.name, expected, ef.valueStack.pos)
@@ -122,6 +144,7 @@ func (ef *ExecutionFrame) callWithArgs(object ObjectValue, method Value, argCoun
 			contextProvider: ef.contextProvider,
 			self:            object.value,
 			depth:           ef.depth + 1,
+			steps:           ef.steps,
 		}
 		ef.nextFrame = child
 		for i := expected - 1; i >= 0; i-- {
@@ -169,6 +192,9 @@ func (ef *ExecutionFrame) callWithArgs(object ObjectValue, method Value, argCoun
 		} else if argCount >= 0 && argCount != expected {
 			return fmt.Errorf("method %q on class %q expects %d arguments, got %d", methodName, cls.name, expected, argCount)
 		}
+		if requireValue && !discardResult && m.GetReturnValueCount() != 1 {
+			return fmt.Errorf("method %q on class %q returns %d values, cannot be used as expression", methodName, cls.name, m.GetReturnValueCount())
+		}
 		if ef.valueStack.pos < actual {
 			return fmt.Errorf("not enough arguments for method %q on class %q: need %d, have %d", methodName, cls.name, actual, ef.valueStack.pos)
 		}
@@ -182,6 +208,9 @@ func (ef *ExecutionFrame) callWithArgs(object ObjectValue, method Value, argCoun
 		}
 		result := m.handle(arguments)
 		if !discardResult {
+			if requireValue && len(result) != 1 {
+				return fmt.Errorf("method %q on class %q returned %d values, expected 1", methodName, cls.name, len(result))
+			}
 			for _, r := range result {
 				if r == nil {
 					r = NewNilValue()
@@ -202,7 +231,15 @@ func (ef *ExecutionFrame) PopValue() Value {
 }
 
 func (ef *ExecutionFrame) run() error {
+	if ef.steps == nil {
+		steps := 0
+		ef.steps = &steps
+	}
 	for ef.programCounter < len(ef.program) {
+		*ef.steps++
+		if *ef.steps > maxExecutionSteps {
+			return fmt.Errorf("maximum execution steps (%d) exceeded", maxExecutionSteps)
+		}
 		if err := ef.program[ef.programCounter].Execute(ef); err != nil {
 			return err
 		}

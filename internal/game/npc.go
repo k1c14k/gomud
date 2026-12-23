@@ -78,10 +78,24 @@ func NewNPC(id, scriptPath string, vmObj *vm.Object) *NPC {
 
 func (n *NPC) FindAskTopic(topic string) (*AskTopic, bool) {
 	norm := pl.Normalize(topic)
+	if norm == "" {
+		return nil, false
+	}
 	for i := range n.AskTopics {
 		t := &n.AskTopics[i]
 		for _, kw := range t.Keywords {
-			if pl.Normalize(kw) == norm || strings.Contains(norm, pl.Normalize(kw)) {
+			nkw := pl.Normalize(kw)
+			if nkw == "" {
+				continue
+			}
+			if nkw == norm {
+				return t, true
+			}
+			if len(nkw) < 4 {
+				if hasWholeWord(norm, nkw) {
+					return t, true
+				}
+			} else if strings.Contains(norm, nkw) {
 				return t, true
 			}
 		}

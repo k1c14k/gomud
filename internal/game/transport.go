@@ -29,9 +29,15 @@ type Transport struct {
 	VMObject     *vm.Object
 	Desc         *pl.Descriptor
 	ExteriorDesc string
-	DriverTitle  string
-	ArriveMsg    string // optional arrival broadcast with %s for vehicle MIA
-	CabinRoom    *Room
+	DriverTitle       string
+	ArriveMsg         string // optional arrival broadcast with %s for vehicle MIA
+	DepartRoomMsg     string // optional stop-room departure broadcast (%s driver, %s vehicle MIA)
+	DepartCabinMsg    string // optional cabin departure broadcast (%s driver, %s vehicle MIA)
+	PassByMsg         string // optional waypoint pass-by broadcast (%s vehicle MIA)
+	TravelAmbientMsg  string // optional periodic cabin travel line
+	StopCabinMsg      string // optional cabin stop announcement (%s cap vehicle, %s driver, %s stop label)
+	WindowFallbackMsg string // optional fallback when exterior room fails to load
+	CabinRoom         *Room
 	Fare         int
 	Currency     string // primary currency system ID (defaults to world default currency)
 	AltCurrency  string // optional alternative accepted currency system ID
@@ -347,12 +353,20 @@ func (w *World) tickTransports() {
 
 			// Depart from stop
 			curLeg := tr.CurrentLeg()
+			departRoomTpl := tr.DepartRoomMsg
+			if departRoomTpl == "" {
+				departRoomTpl = "%s daje znak do odjazdu i %s rusza w dalszą drogę."
+			}
+			departCabinTpl := tr.DepartCabinMsg
+			if departCabinTpl == "" {
+				departCabinTpl = "%s daje sygnał i %s rusza w drogę."
+			}
 			if r, ok := w.Rooms[curLeg.RoomPath]; ok {
 				r.RemoveDockedTransport(tr)
-				r.Broadcast(fmt.Sprintf("%s trzaska drzwiczkami i %s rusza z chrzęstem resorów w dalszą drogę.",
+				r.Broadcast(safeFmtString(departRoomTpl,
 					tr.DriverTitle, tr.Desc.ShortForm(pl.MIA, false)))
 			}
-			tr.CabinRoom.Broadcast(fmt.Sprintf("%s strzela z bata i %s rusza w drogę.",
+			tr.CabinRoom.Broadcast(safeFmtString(departCabinTpl,
 				tr.DriverTitle, tr.Desc.ShortForm(pl.MIA, false)))
 
 			tr.Docked = false
@@ -398,7 +412,11 @@ func (w *World) tickTransports() {
 			}
 			// Notify pedestrians currently standing in any loaded waypoint room the vehicle passes through.
 			if loadedRoom, ok := w.Rooms[leg.RoomPath]; ok && len(loadedRoom.Players) > 0 {
-				loadedRoom.Broadcast(fmt.Sprintf("Z łoskotem kół i chrzęstem resorów przejeżdża tędy %s.",
+				passTpl := tr.PassByMsg
+				if passTpl == "" {
+					passTpl = "Przejeżdża tędy %s."
+				}
+				loadedRoom.Broadcast(safeFmtString(passTpl,
 					tr.Desc.ShortForm(pl.MIA, false)))
 			}
 		}
@@ -439,12 +457,12 @@ func (w *World) tickTransports() {
 			if arriveTpl == "" {
 				arriveTpl = "Na przystanek wjeżdża %s i zatrzymuje się."
 			}
-			if strings.Contains(arriveTpl, "%s") {
-				roomObj.Broadcast(fmt.Sprintf(arriveTpl, tr.Desc.ShortForm(pl.MIA, false)))
-			} else {
-				roomObj.Broadcast(arriveTpl)
+			roomObj.Broadcast(safeFmtString(arriveTpl, tr.Desc.ShortForm(pl.MIA, false)))
+			stopCabinTpl := tr.StopCabinMsg
+			if stopCabinTpl == "" {
+				stopCabinTpl = "%s zatrzymuje się. %s woła: „%s! Można wysiadać!”"
 			}
-			tr.CabinRoom.Broadcast(fmt.Sprintf("%s hamuje ze zgrzytem. %s woła: „%s! Można wysiadać!”",
+			tr.CabinRoom.Broadcast(safeFmtString(stopCabinTpl,
 				tr.Desc.CapShort(pl.MIA), tr.DriverTitle, finalLeg.StopLabel))
 			continue
 		}
@@ -471,7 +489,11 @@ func (w *World) tickTransports() {
 				tr.lastAnnouncedBiome = finalLeg.Biome
 				tr.lastAnnouncedKm = finalLeg.Km
 			} else if absInt(finalLeg.Km-tr.lastAnnouncedKm) >= 250 {
-				tr.CabinRoom.Broadcast("Koła pojazdu turkoczą jednostajnie, a za oknem wciąż ciągnie się ten sam krajobraz.")
+				ambMsg := tr.TravelAmbientMsg
+				if ambMsg == "" {
+					ambMsg = "Podróż mija spokojnie, a za oknem wciąż ciągnie się ten sam krajobraz."
+				}
+				tr.CabinRoom.Broadcast(ambMsg)
 				tr.lastAnnouncedKm = finalLeg.Km
 			}
 		}
@@ -553,6 +575,8 @@ func (w *World) cmdBoard(p *Player, args string) {
 	}
 
 	p.Resting = false
+	p.Meditating = false
+	w.cancelCounting(p, true)
 	oldRoom := p.Room
 	oldRoom.RemovePlayer(p)
 	oldRoom.BroadcastVisible(fmt.Sprintf("%s wsiada do %s.", p.Desc.CapShort(pl.MIA), chosen.Desc.ShortForm(pl.DOP, false)), p)
@@ -585,18 +609,34 @@ func (w *World) cmdDisembark(p *Player, _ string) {
 		return
 	}
 
+	p.Resting = false
+	p.Meditating = false
+	w.cancelCounting(p, true)
 	tr.CabinRoom.RemovePlayer(p)
 	tr.CabinRoom.Broadcast(fmt.Sprintf("%s wysiada z pojazdu.", p.Desc.CapShort(pl.MIA)), p)
 
 	dest.AddPlayer(p)
 	p.Send(fmt.Sprintf("Wysiadasz z %s.", tr.Desc.ShortForm(pl.DOP, false)))
 	dest.BroadcastVisible(fmt.Sprintf("%s wysiada z %s.", p.Desc.CapShort(pl.MIA), tr.Desc.ShortForm(pl.DOP, false)), p)
-	p.Send(dest.FormatForPlayer(p))
-	w.pushGMCPCharInfo(p, false)
-	w.pushGMCPRoom(p, true)
-	w.pushGMCPCharStatus(p, false)
+	if dest.VMObject != nil && dest.VMObject.HasMethod("OnEnter") {
+		ctx := w.newContext(p, dest, nil, nil)
+		if _, err := w.VM.Call(dest.VMObject, "OnEnter", nil, ctx); err != nil {
+			logrus.Errorf("Room %q OnEnter error: %v", dest.Path, err)
+		}
+	}
 	w.pushGMCPRoomEntitiesToRoom(tr.CabinRoom)
-	w.pushGMCPRoomEntitiesToRoom(dest)
+	if p.Room == dest {
+		p.Send(dest.FormatForPlayer(p))
+		if dest.PostOffice {
+			w.notifyPlayerMail(p)
+		}
+		w.pushGMCPCharInfo(p, false)
+		w.pushGMCPRoom(p, true)
+		w.pushGMCPCharStatus(p, false)
+		w.pushGMCPWorldTime(p, false)
+		w.pushGMCPRoomEntitiesToRoom(dest)
+		w.checkAggressiveNPCs(dest, p)
+	}
 }
 
 func (w *World) cmdLookOutside(p *Player) {
@@ -608,7 +648,11 @@ func (w *World) cmdLookOutside(p *Player) {
 	curPath := tr.CurrentRoomPath()
 	extRoom, err := w.GetOrLoadRoom(curPath)
 	if err != nil {
-		p.Send("Za oknem widać jedynie kłęby kurzu.")
+		fallback := tr.WindowFallbackMsg
+		if fallback == "" {
+			fallback = "Za oknem widać jedynie rozmyty krajobraz."
+		}
+		p.Send(fallback)
 		return
 	}
 	var b strings.Builder

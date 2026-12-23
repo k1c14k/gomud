@@ -9,6 +9,8 @@
     "Core.Supports.Set": { "$ref": "#/$defs/CoreSupportsList" },
     "Core.Supports.Add": { "$ref": "#/$defs/CoreSupportsList" },
     "Core.Supports.Remove": { "$ref": "#/$defs/CoreSupportsList" },
+    "Core.Ping": { "type": "null" },
+    "Core.KeepAlive": { "type": "null" },
     "Char.Info": { "$ref": "#/$defs/CharInfo" },
     "Char.Vitals": { "$ref": "#/$defs/CharVitals" },
     "Char.Status": { "$ref": "#/$defs/CharStatus" },
@@ -17,7 +19,8 @@
     "Room.Info": { "$ref": "#/$defs/RoomInfo" },
     "Room.Entities": { "$ref": "#/$defs/RoomEntities" },
     "Transport.Info": { "$ref": "#/$defs/TransportInfo" },
-    "Comm.Channel.Text": { "$ref": "#/$defs/CommChannelText" }
+    "Comm.Channel.Text": { "$ref": "#/$defs/CommChannelText" },
+    "World.Time": { "$ref": "#/$defs/WorldTime" }
   },
   "$defs": {
     "ScaleValue": {
@@ -79,13 +82,13 @@
       "properties": {
         "name": { "type": "string" },
         "gender": { "type": "string", "enum": ["male", "female", "neuter"] },
-        "domain": { "type": "string", "description": "Current domain code (e.g. 'pz', 'wr', 'na')." }
+        "domain": { "type": "string", "description": "Current domain code extracted from the room path." }
       }
     },
     "CharVitals": {
       "type": "object",
       "description": "Server -> Client deduplicated descriptive character vitals.",
-      "required": ["hp", "physical_fatigue", "mental_fatigue", "encumbrance", "hunger", "thirst", "intox", "sanity", "exp"],
+      "required": ["hp", "physical_fatigue", "mental_fatigue", "encumbrance", "hunger", "thirst", "intox", "sanity", "mana", "paradox", "exp"],
       "additionalProperties": false,
       "properties": {
         "hp": {
@@ -189,7 +192,7 @@
     "RoomInfo": {
       "type": "object",
       "description": "Server -> Client room metadata compatible with Mudlet Generic Mapper.",
-      "required": ["num", "id", "name", "domain", "area", "environment", "dark", "exits"],
+      "required": ["num", "id", "name", "domain", "area", "environment", "dark", "exits", "details"],
       "additionalProperties": false,
       "properties": {
         "num": { "type": "integer", "minimum": 1, "maximum": 2147483647, "description": "Deterministic non-zero 31-bit FNV-1a hash of room id safe for Mudlet's signed int32 TRoomDB." },

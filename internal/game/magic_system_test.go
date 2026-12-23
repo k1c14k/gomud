@@ -146,6 +146,13 @@ func TestMagicNodeMeditateAndSpells(t *testing.T) {
 		t.Fatalf("expected mana to decrease after casting swiatlo")
 	}
 
+	// Immediate second cast should be blocked by 1-round (2-tick) cast cooldown
+	w.cmdCast(p, "tarcza")
+	if p.WardTicks != 0 {
+		t.Fatalf("expected cast cooldown to block back-to-back cast on same tick")
+	}
+
+	w.tickCount += 2
 	w.cmdCast(p, "tarcza")
 	if p.WardTicks <= 0 || p.WardPower <= 0 {
 		t.Fatalf("expected tarcza to activate ward (ticks=%d, power=%d)", p.WardTicks, p.WardPower)
@@ -155,6 +162,7 @@ func TestMagicNodeMeditateAndSpells(t *testing.T) {
 	p.AddFatigue(0, 200)
 	hpBefore := p.HP
 	mentBefore := p.MentalFatigue
+	w.tickCount += 2
 	w.cmdCast(p, "ukojenie")
 	if p.HP <= hpBefore || p.MentalFatigue >= mentBefore {
 		t.Fatalf("expected ukojenie to heal and reduce mental fatigue")
@@ -166,6 +174,7 @@ func TestMagicNodeMeditateAndSpells(t *testing.T) {
 	npc.HP = 200
 	darkNode.AddNPC(npc)
 
+	w.tickCount += 2
 	w.cmdCast(p, "iskra widmo")
 	if npc.HP >= 200 {
 		t.Fatalf("expected iskra to deal damage to NPC")

@@ -6,12 +6,41 @@ import (
 	"math/rand"
 )
 
+func (w *World) checkAggressiveNPCs(r *Room, preferred *Player) {
+	if r == nil || r.Sanctuary || r.IsDark() || len(r.Players) == 0 || len(r.NPCs) == 0 {
+		return
+	}
+	var target *Player
+	if preferred != nil && preferred.Alive && preferred.WizardLevel == 0 && preferred.State >= StatePlaying && preferred.Room == r {
+		target = preferred
+	} else {
+		for _, p := range r.Players {
+			if p.Alive && p.WizardLevel == 0 && p.State >= StatePlaying {
+				target = p
+				break
+			}
+		}
+	}
+	if target == nil {
+		return
+	}
+	for _, n := range r.NPCs {
+		if !n.Alive || !n.Aggressive || n.InCombat {
+			continue
+		}
+		target.Send(fmt.Sprintf("%s rzuca się na ciebie!", n.Desc.CapShort(pl.MIA)))
+		r.BroadcastVisible(fmt.Sprintf("%s rzuca się na %s!", n.Desc.CapShort(pl.MIA), target.Desc.ShortForm(pl.BIE, false)), target)
+		w.startCombat(n.Living, target.Living)
+	}
+}
+
 func (w *World) tickNPCAI() {
 	for _, r := range w.Rooms {
 		if len(r.Players) == 0 {
 			// Save cycles when nobody is in the room to hear/see ambient chat/acts.
 			continue
 		}
+		w.checkAggressiveNPCs(r, nil)
 		for _, n := range r.NPCs {
 			if !n.Alive {
 				continue

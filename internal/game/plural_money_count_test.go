@@ -120,10 +120,10 @@ func Init() {
 
 	// 3. Plural sell
 	p.send("sprzedaj sprezyny")
-	p.waitFor("Sprzedajesz cztery zardzewiałe stalowe sprężyny za 32 monety.")
+	p.waitFor("Sprzedajesz cztery zardzewiałe stalowe sprężyny za 28 monet.")
 
 	p.send("sprzedaj przewody")
-	p.waitFor("Sprzedajesz trzy miedziane przewody za 36 monet.")
+	p.waitFor("Sprzedajesz trzy miedziane przewody za 33 monety.")
 
 	p.send("przejrzyj")
 	shopOut := p.waitFor("szt.: 4")
@@ -147,7 +147,7 @@ func Init() {
 			return nil
 		})
 	}
-	p.waitFor("Doliczyłeś się dokładnie 268 monet.")
+	p.waitFor("Doliczyłeś się dokładnie 261 monet.")
 
 	// 5. Higher INT counts faster + 'przerwij' stops counting
 	_ = w.VM.SubmitSync(func(_ *vm.VirtualMachine) error {

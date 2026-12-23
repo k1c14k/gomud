@@ -9,12 +9,59 @@ import (
 )
 
 const (
-	MaxVaultItems    = 25
-	MaxCrateItems    = 8
-	CrateBuyUnits    = 60
-	CrateShipUnits   = 45
-	CrateTransitSecs = 90
+	MaxVaultItems      = 25
+	MaxCrateItems      = 8
+	MaxCratesPerPlayer = 6
+	CrateBuyUnits      = 60
+	CrateShipUnits     = 45
+	CrateTransitSecs   = 90
 )
+
+func splitLastByPreposition(input, prep string) (string, string, bool) {
+	fields := strings.Fields(strings.TrimSpace(input))
+	for i := len(fields) - 2; i >= 1; i-- {
+		if pl.Normalize(fields[i]) == prep {
+			return strings.Join(fields[:i], " "), strings.Join(fields[i+1:], " "), true
+		}
+	}
+	return "", "", false
+}
+
+func savedItemLabel(si SavedItem) string {
+	if si.DisplayName != "" {
+		return si.DisplayName
+	}
+	if si.CustomShort != "" {
+		return si.CustomShort
+	}
+	return si.ScriptPath
+}
+
+func (w *World) savedItemMatchesQuery(si SavedItem, query string) bool {
+	nq := pl.Normalize(query)
+	if nq == "" {
+		return false
+	}
+	if label := si.DisplayName; label != "" {
+		nl := pl.Normalize(label)
+		if nl == nq || strings.Contains(nl, nq) {
+			return true
+		}
+	}
+	if si.CustomShort != "" {
+		ns := pl.Normalize(si.CustomShort)
+		if ns == nq || strings.Contains(ns, nq) {
+			return true
+		}
+	}
+	// Legacy save fallback when DisplayName/CustomShort were not persisted
+	if si.DisplayName == "" && si.CustomShort == "" {
+		if tmp := w.deserializeItem(si); tmp != nil && tmp.Desc.Matches(query) {
+			return true
+		}
+	}
+	return false
+}
 
 // VaultConfig configures a local city deposit warehouse & merchant crate desk in a Room.
 type VaultConfig struct {
@@ -246,20 +293,7 @@ func (w *World) cmdVaultList(p *Player) {
 	} else {
 		b.WriteString("Zawartość tutejszej skrytki:\n")
 		for idx, si := range items {
-			label := si.CustomShort
-			if label == "" {
-				if tmp := w.deserializeItem(si); tmp != nil {
-					label = tmp.Desc.ShortForm(pl.MIA, false)
-					if tmp.IsMoney {
-						if cs, ok := reg.CoinByID(tmp.effectiveCoinID(reg)); ok {
-							label = FormatCoinAmounts([]CoinAmount{{Coin: cs, Qty: tmp.UnitQty()}}, pl.MIA)
-						}
-					}
-				} else {
-					label = si.ScriptPath
-				}
-			}
-			b.WriteString(fmt.Sprintf("  %2d. %s\n", idx+1, label))
+			b.WriteString(fmt.Sprintf("  %2d. %s\n", idx+1, savedItemLabel(si)))
 		}
 	}
 	localCrates := p.cratesAtVault(vc.VaultID)
@@ -302,6 +336,10 @@ func (w *World) cmdVaultDeposit(p *Player, args string) {
 		p.Send("Pieniądze trzymaj przy sobie albo wymień u handlarzy — skrytki przechowują wyłącznie sprzęt i towary.")
 		return
 	}
+	if it.IsContainer && len(it.Items) > 0 {
+		p.Send("Najpierw opróżnij ten pojemnik, zanim oddasz go do magazynu.")
+		return
+	}
 	reg := activeCurrencies(w)
 	cur := reg.NormalizeSystemID(vc.Currency)
 	fee := reg.ConvertValueToCurrency(maxInt(1, vc.FeeUnits), cur, 1.0)
@@ -340,7 +378,7 @@ func (w *World) cmdVaultWithdraw(p *Player, args string) {
 		pickIdx = n - 1
 	} else {
 		for i, si := range list {
-			if tmp := w.deserializeItem(si); tmp != nil && tmp.Desc.Matches(query) {
+			if w.savedItemMatchesQuery(si, query) {
 				pickIdx = i
 				break
 			}
@@ -384,15 +422,7 @@ func (w *World) cmdCratesList(p *Player) {
 			b.WriteString(fmt.Sprintf("  Skrzynia #%d : w magazynie %s — towarów: %d/%d\n",
 				c.ID, w.vaultCityLabel(c.Location), len(c.Items), MaxCrateItems))
 			for i, si := range c.Items {
-				name := si.CustomShort
-				if name == "" {
-					if tmp := w.deserializeItem(si); tmp != nil {
-						name = tmp.Desc.ShortForm(pl.MIA, false)
-					} else {
-						name = si.ScriptPath
-					}
-				}
-				b.WriteString(fmt.Sprintf("     %d. %s\n", i+1, name))
+				b.WriteString(fmt.Sprintf("     %d. %s\n", i+1, savedItemLabel(si)))
 			}
 		}
 	}
@@ -407,6 +437,10 @@ func (w *World) cmdBuyCrate(p *Player, args string) {
 	}
 	if norm := pl.Normalize(args); norm != "" && !strings.Contains(norm, "skrzyni") {
 		p.Send("Możesz tu wykupić jedynie skrzynię kupiecką ('wykup skrzynie').")
+		return
+	}
+	if len(p.Crates) >= MaxCratesPerPlayer {
+		p.Send(fmt.Sprintf("Osiągnąłeś limit posiadanych skrzyń kupieckich (%d).", MaxCratesPerPlayer))
 		return
 	}
 	reg := activeCurrencies(w)
@@ -451,9 +485,9 @@ func (w *World) cmdPackCrate(p *Player, args string) {
 	}
 	crate := local[0]
 	itemQuery := clean
-	if idx := strings.LastIndex(strings.ToLower(clean), " do "); idx > 0 {
-		itemQuery = strings.TrimSpace(clean[:idx])
-		numStr := strings.TrimPrefix(strings.TrimSpace(clean[idx+4:]), "#")
+	if left, right, ok := splitLastByPreposition(clean, "do"); ok {
+		itemQuery = left
+		numStr := strings.TrimPrefix(strings.TrimSpace(right), "#")
 		numStr = strings.TrimPrefix(pl.Normalize(numStr), "skrzyni ")
 		if n, err := strconv.Atoi(strings.TrimSpace(numStr)); err == nil {
 			if found := p.findCrate(n); found != nil && found.DestVault == "" && found.Location == r.Vault.VaultID {
@@ -475,6 +509,10 @@ func (w *World) cmdPackCrate(p *Player, args string) {
 	}
 	if it.IsMoney {
 		p.Send("Skrzynie kupieckie służą do przewozu towarów i sprzętu, nie gotówki.")
+		return
+	}
+	if it.IsContainer && len(it.Items) > 0 {
+		p.Send("Najpierw opróżnij ten pojemnik, zanim zapakujesz go do skrzyni.")
 		return
 	}
 	p.RemoveItem(it)
@@ -501,9 +539,9 @@ func (w *World) cmdUnpackCrate(p *Player, args string) {
 	}
 	crate := local[0]
 	itemQuery := clean
-	if idx := strings.LastIndex(strings.ToLower(clean), " z "); idx > 0 {
-		itemQuery = strings.TrimSpace(clean[:idx])
-		numStr := strings.TrimPrefix(strings.TrimSpace(clean[idx+3:]), "#")
+	if left, right, ok := splitLastByPreposition(clean, "z"); ok {
+		itemQuery = left
+		numStr := strings.TrimPrefix(strings.TrimSpace(right), "#")
 		if n, err := strconv.Atoi(strings.TrimSpace(numStr)); err == nil {
 			if found := p.findCrate(n); found != nil && found.DestVault == "" && found.Location == r.Vault.VaultID {
 				crate = found
@@ -522,7 +560,7 @@ func (w *World) cmdUnpackCrate(p *Player, args string) {
 		pickIdx = n - 1
 	} else {
 		for i, si := range crate.Items {
-			if tmp := w.deserializeItem(si); tmp != nil && tmp.Desc.Matches(itemQuery) {
+			if w.savedItemMatchesQuery(si, itemQuery) {
 				pickIdx = i
 				break
 			}
@@ -552,18 +590,15 @@ func (w *World) cmdShipCrate(p *Player, args string) {
 		return
 	}
 	clean := strings.TrimSpace(args)
-	low := strings.ToLower(clean)
-	doIdx := strings.Index(low, " do ")
 	cities := ""
 	if w.Config != nil {
 		cities = w.Config.VaultCityListString()
 	}
-	if doIdx < 0 {
+	left, destRaw, hasDo := splitByPreposition(clean, "do")
+	if !hasDo {
 		p.Send(fmt.Sprintf("Użycie: nadaj skrzynie <nr> do <miasto> (miasta: %s).", cities))
 		return
 	}
-	left := strings.TrimSpace(clean[:doIdx])
-	destRaw := strings.TrimSpace(clean[doIdx+4:])
 	destID, ok := "", false
 	if w.Config != nil {
 		destID, ok = w.Config.ResolveVaultCity(destRaw)
@@ -771,9 +806,6 @@ func (w *World) cmdPartyInvite(p *Player, args string) {
 		p.Send(fmt.Sprintf("%s należy już do innej drużyny.", target.Username))
 		return
 	}
-	if p.Party == nil {
-		p.Party = &Party{Leader: p, Members: []*Player{p}}
-	}
 	target.PendingInvite = strings.ToLower(p.Username)
 	p.Send(fmt.Sprintf("Zapraszasz %s do swojej drużyny.", target.Username))
 	target.Send(fmt.Sprintf("%s zaprasza cię do drużyny! Wpisz 'dolacz %s', aby przyjąć zaproszenie.", p.Username, p.Username))
@@ -793,10 +825,13 @@ func (w *World) cmdPartyJoin(p *Player, args string) {
 		return
 	}
 	leader, ok := w.Players[leaderKey]
-	if !ok || leader.Party == nil || leader.Party.Leader != leader {
+	if !ok || (leader.Party != nil && leader.Party.Leader != leader) {
 		p.PendingInvite = ""
 		p.Send("To zaproszenie wygasło.")
 		return
+	}
+	if leader.Party == nil {
+		leader.Party = &Party{Leader: leader, Members: []*Player{leader}}
 	}
 	p.PendingInvite = ""
 	p.Party = leader.Party
@@ -862,7 +897,7 @@ func (w *World) cmdPartyChat(p *Player, text string) {
 		p.Send("Nie należysz do żadnej drużyny.")
 		return
 	}
-	clean := strings.TrimSpace(text)
+	clean := SanitizeUserText(text, 400)
 	if clean == "" {
 		p.Send("Co chcesz powiedzieć drużynie?")
 		return
@@ -874,13 +909,18 @@ func (w *World) cmdPartyChat(p *Player, text string) {
 }
 
 func (w *World) cmdWhisper(p *Player, args string) {
-	fields := strings.Fields(strings.TrimSpace(args))
+	clean := strings.TrimSpace(args)
+	fields := strings.Fields(clean)
 	if len(fields) < 2 {
 		p.Send("Użycie: szepnij <gracz> <wiadomość>")
 		return
 	}
 	targetName := strings.ToLower(fields[0])
-	msg := strings.TrimSpace(args[len(fields[0]):])
+	msg := SanitizeUserText(clean[len(fields[0]):], 400)
+	if msg == "" {
+		p.Send("Użycie: szepnij <gracz> <wiadomość>")
+		return
+	}
 	target, ok := w.Players[targetName]
 	if !ok {
 		p.Send("Nie ma teraz takiego gracza w grze.")
@@ -897,7 +937,7 @@ func (w *World) cmdWhisper(p *Player, args string) {
 }
 
 func (w *World) cmdShout(p *Player, text string) {
-	clean := strings.TrimSpace(text)
+	clean := SanitizeUserText(text, 400)
 	if clean == "" {
 		p.Send("Co chcesz krzyknąć?")
 		return

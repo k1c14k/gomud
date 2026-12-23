@@ -1,6 +1,7 @@
 package vm
 
 import (
+	"fmt"
 	"goMud/internal/gmsl/compiler"
 )
 
@@ -32,15 +33,34 @@ func (m *vmMethod) GetArgumentCount() int    { return m.argumentCount }
 func (m *vmMethod) GetReturnValueCount() int { return m.returnValueCount }
 
 func NewMethodsFromAssembly(aOut *compiler.Assembly) map[string]Method {
-	result := make(map[string]Method)
-	for _, f := range aOut.GetFunctions() {
-		name, method := f.GetName(), NewMethodFromAssembly(f)
-		result[name] = method
+	result, err := NewMethodsFromAssemblySafe(aOut)
+	if err != nil {
+		return make(map[string]Method)
 	}
 	return result
 }
 
+func NewMethodsFromAssemblySafe(aOut *compiler.Assembly) (map[string]Method, error) {
+	result := make(map[string]Method)
+	for _, f := range aOut.GetFunctions() {
+		method, err := NewMethodFromAssemblySafe(f)
+		if err != nil {
+			return nil, fmt.Errorf("function %q: %w", f.GetName(), err)
+		}
+		result[f.GetName()] = method
+	}
+	return result, nil
+}
+
 func NewMethodFromAssembly(f compiler.FunctionInfo) Method {
+	m, err := NewMethodFromAssemblySafe(f)
+	if err != nil {
+		return &vmMethod{}
+	}
+	return m
+}
+
+func NewMethodFromAssemblySafe(f compiler.FunctionInfo) (Method, error) {
 	regCount := f.GetRegisterCount()
 	if regCount < 20 {
 		regCount = 20
@@ -153,17 +173,21 @@ func NewMethodFromAssembly(f compiler.FunctionInfo) Method {
 	}
 
 	for pos, label := range posRequestingLabel {
+		target, ok := labelPos[label]
+		if !ok {
+			return nil, fmt.Errorf("unresolved jump label %q", label)
+		}
 		switch op := result.operations[pos].(type) {
 		case *JumpIfFalseOperation:
-			op.target = labelPos[label]
+			op.target = target
 		case *JumpIfTrueOperation:
-			op.target = labelPos[label]
+			op.target = target
 		case *JumpOperation:
-			op.target = labelPos[label]
+			op.target = target
 		}
 	}
 
-	return result
+	return result, nil
 }
 
 func (m *vmMethod) GetStrings() []string {

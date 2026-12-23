@@ -2,6 +2,7 @@ package compiler
 
 import (
 	"bytes"
+	"fmt"
 	"goMud/internal/gmsl/lexer"
 	"strconv"
 )
@@ -172,12 +173,23 @@ var tokenToOpCode = map[string]OpCode{
 }
 
 func NewOperationEntry(label *string, source lexer.Token) *AssemblyEntry {
-	operation := tokenToOpCode[source.GetRawValue()]
+	entry, err := NewOperationEntrySafe(label, source)
+	if err != nil {
+		return &AssemblyEntry{label: label, opCode: OpNoOp, source: source}
+	}
+	return entry
+}
+
+func NewOperationEntrySafe(label *string, source lexer.Token) (*AssemblyEntry, error) {
+	operation, ok := tokenToOpCode[source.GetRawValue()]
+	if !ok {
+		return nil, fmt.Errorf("unknown binary operator %q", source.GetRawValue())
+	}
 	return &AssemblyEntry{
 		label:  label,
 		opCode: operation,
 		source: source,
-	}
+	}, nil
 }
 
 func NewUnaryEntry(label *string, op OpCode, source lexer.Token) *AssemblyEntry {

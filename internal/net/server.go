@@ -18,6 +18,8 @@ type Server struct {
 	address       string
 	stopOnce      sync.Once
 	stopped       chan struct{}
+	connsMu       sync.Mutex
+	conns         map[*Connection]struct{}
 	onConnect     func(in chan string, out chan string) error
 	onConnectGMCP func(in chan string, out chan string, gmcpIn chan game.GMCPMessage, gmcpOut chan game.GMCPMessage) error
 }
@@ -28,6 +30,7 @@ func NewServer() *Server {
 	return &Server{
 		address: address,
 		stopped: make(chan struct{}),
+		conns:   make(map[*Connection]struct{}),
 		onConnectGMCP: func(in chan string, out chan string, gmcpIn chan game.GMCPMessage, gmcpOut chan game.GMCPMessage) error {
 			_, err := game.NewHandlerWithGMCP(in, out, gmcpIn, gmcpOut)
 			return err
@@ -39,8 +42,23 @@ func NewServerWithHandler(address string, onConnect func(in chan string, out cha
 	return &Server{
 		address:   address,
 		stopped:   make(chan struct{}),
+		conns:     make(map[*Connection]struct{}),
 		onConnect: onConnect,
 	}
+}
+
+func (s *Server) trackConn(c *Connection) {
+	s.connsMu.Lock()
+	if s.conns == nil {
+		s.conns = make(map[*Connection]struct{})
+	}
+	s.conns[c] = struct{}{}
+	s.connsMu.Unlock()
+	c.SetOnClose(func() {
+		s.connsMu.Lock()
+		delete(s.conns, c)
+		s.connsMu.Unlock()
+	})
 }
 
 func (s *Server) Listen() error {
@@ -105,6 +123,8 @@ func (s *Server) Serve() {
 			continue
 		}
 
+		tTelnet.SetOnClose(tConnection.Close)
+		s.trackConn(tConnection)
 		go tConnection.HandleConnection()
 		go tTelnet.HandleConnection()
 	}
@@ -123,6 +143,15 @@ func (s *Server) Stop() {
 		close(s.stopped)
 		if s.listener != nil {
 			_ = s.listener.Close()
+		}
+		s.connsMu.Lock()
+		active := make([]*Connection, 0, len(s.conns))
+		for c := range s.conns {
+			active = append(active, c)
+		}
+		s.connsMu.Unlock()
+		for _, c := range active {
+			c.Close()
 		}
 	})
 }

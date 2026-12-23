@@ -59,6 +59,7 @@ type MagicLabels struct {
 	SkillAliases    []string // Polish player aliases for training this skill
 	TensionName     string   // e.g. "Napięcie"
 	ManaDescs       [6]string
+	ManaDescsFemale [6]string
 	TensionDescs    [5]string
 	WardBlockMsg    string
 	WardFadeMsg     string
@@ -169,6 +170,14 @@ func NewDefaultWorldConfig() *WorldConfig {
 				"z umiarkowanym zapasem mocy",
 				"z dużym zapasem mocy",
 				"przepełniony mocą",
+			},
+			ManaDescsFemale: [6]string{
+				"wyczerpana z mocy",
+				"na resztkach mocy",
+				"z nikłym zapasem mocy",
+				"z umiarkowanym zapasem mocy",
+				"z dużym zapasem mocy",
+				"przepełniona mocą",
 			},
 			TensionDescs: [5]string{
 				"brak zakłóceń",

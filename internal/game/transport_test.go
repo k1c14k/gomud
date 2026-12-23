@@ -137,7 +137,7 @@ func Init() {
 	p1.waitFor("Nie możesz wysiąść w pełnym pędzie")
 
 	tickN(2)
-	p2.waitFor("przejeżdża tędy opancerzony dyliżans")
+	p2.waitFor("Przejeżdża tędy opancerzony dyliżans")
 	p1.waitFor("Za oknem przesuwa się Szeroki Step")
 
 	p1.send("wyjrzyj")
@@ -168,7 +168,7 @@ func Init() {
 	}
 
 	tickN(10)
-	p2.waitFor("przejeżdża tędy opancerzony dyliżans")
+	p2.waitFor("Przejeżdża tędy opancerzony dyliżans")
 
 	p1.send("rozklad")
 	p1.waitFor("stoi na przystanku Osada Zachodnia")

@@ -11,6 +11,9 @@ import (
 )
 
 func (w *World) handlePlayerInput(p *Player, rawLine string) {
+	if p == nil || p.State == StateDisconnected {
+		return
+	}
 	switch p.State {
 	case StateAskName, StateAskPassword, StateCreatePassword, StateCreateGender, StateChooseStart:
 		w.handleLoginInput(p, rawLine)
@@ -327,15 +330,16 @@ func (w *World) cmdExamine(p *Player, query string) {
 		return
 	}
 
+	reg := activeCurrencies(w)
 	// 1. Inventory item
 	if it, ok := pl.MatchFromList(p.Inventory, func(x *Item) *pl.Descriptor { return x.Desc }, query); ok {
-		p.Send(it.InspectTextFor(p.Stats[StatINT]))
+		p.Send(it.InspectTextFor(p.Stats[StatINT], reg))
 		return
 	}
 	if p.Room != nil {
 		// 2. Room items on ground
 		if it, ok := pl.MatchFromList(p.Room.Items, func(x *Item) *pl.Descriptor { return x.Desc }, query); ok {
-			p.Send(it.InspectTextFor(p.Stats[StatINT]))
+			p.Send(it.InspectTextFor(p.Stats[StatINT], reg))
 			return
 		}
 		// 3. NPCs in room
@@ -408,7 +412,7 @@ func (w *World) cmdTake(p *Player, args string) {
 		// Migrate any legacy CorpseMoney into a physical coin stack in cont.Items
 		if cont.CorpseMoney > 0 {
 			for _, ca := range reg.SplitIntoCoins(reg.DefaultSystemID(), cont.CorpseMoney) {
-				cont.AddItem(reg.NewCoinItem(w.nextID("coin"), ca.Coin.ID, ca.Qty))
+				cont.AddItem(reg.NewCoinItem(w.nextID("coin"), ca.Coin.ID, ca.Qty), reg)
 			}
 			cont.CorpseMoney = 0
 		}
@@ -419,6 +423,7 @@ func (w *World) cmdTake(p *Player, args string) {
 			return
 		}
 
+		contInInv := p.hasItemInInventory(cont)
 		var taken []*Item
 		remQty := sel.ExactQty
 		for _, it := range sel.Items {
@@ -434,15 +439,22 @@ func (w *World) cmdTake(p *Player, args string) {
 					moving = it
 				}
 				if moving != nil {
-					if err := p.AddItem(moving); err != nil {
-						if moving != it {
-							cont.AddItem(moving)
+					if contInInv {
+						if moving == it {
+							cont.RemoveItem(it)
 						}
-						p.Send(err.Error())
-						break
-					}
-					if moving == it {
-						cont.RemoveItem(it)
+						p.ForceAddItem(moving)
+					} else {
+						if err := p.AddItem(moving); err != nil {
+							if moving != it {
+								cont.AddItem(moving, reg)
+							}
+							p.Send(err.Error())
+							break
+						}
+						if moving == it {
+							cont.RemoveItem(it)
+						}
 					}
 					taken = append(taken, moving)
 					if remQty > 0 {
@@ -455,11 +467,16 @@ func (w *World) cmdTake(p *Player, args string) {
 				continue
 			}
 
-			if err := p.AddItem(it); err != nil {
-				p.Send(err.Error())
-				break
+			if contInInv {
+				cont.RemoveItem(it)
+				p.ForceAddItem(it)
+			} else {
+				if err := p.AddItem(it); err != nil {
+					p.Send(err.Error())
+					break
+				}
+				cont.RemoveItem(it)
 			}
-			cont.RemoveItem(it)
 			taken = append(taken, it)
 			if remQty > 0 {
 				remQty--
@@ -663,7 +680,7 @@ func (w *World) cmdPut(p *Player, args string) {
 			}
 			stack := p.TakeCoinStack(w.nextID("coin"), cid, putAmt)
 			if stack != nil {
-				cont.AddItem(stack)
+				cont.AddItem(stack, reg)
 				putItems = append(putItems, stack)
 				if remQty > 0 {
 					remQty -= putAmt
@@ -679,7 +696,7 @@ func (w *World) cmdPut(p *Player, args string) {
 			break
 		}
 		p.RemoveItem(it)
-		cont.AddItem(it)
+		cont.AddItem(it, activeCurrencies(w))
 		putItems = append(putItems, it)
 		if remQty > 0 {
 			remQty--
@@ -898,6 +915,11 @@ func (w *World) cmdEatItem(p *Player, query string) {
 		p.Send(fmt.Sprintf("Nie da się zjeść %s.", it.Desc.ShortForm(pl.DOP, false)))
 		return
 	}
+	if it.Servings <= 0 {
+		p.Send("Nic już z tego nie zostało.")
+		p.RemoveItem(it)
+		return
+	}
 	if p.IsFullFood() {
 		p.Send(p.FullFoodMsg())
 		return
@@ -954,6 +976,10 @@ func (w *World) cmdDrinkItem(p *Player, query string) {
 }
 
 func (w *World) cmdKill(p *Player, query string) {
+	if !p.Alive {
+		p.Send("Nie możesz nikogo zaatakować w tym stanie.")
+		return
+	}
 	if p.Room == nil {
 		return
 	}
@@ -966,10 +992,23 @@ func (w *World) cmdKill(p *Player, query string) {
 		return
 	}
 	if npc, ok := pl.MatchFromList(p.Room.NPCs, func(x *NPC) *pl.Descriptor { return x.Desc }, query); ok && npc.Alive {
+		if p.InCombat {
+			if p.CombatTarget == npc.Living {
+				p.Send("Już walczysz z tym przeciwnikiem.")
+				return
+			}
+			p.Send(fmt.Sprintf("Przenosisz swój atak na %s!", npc.Desc.ShortForm(pl.BIE, false)))
+			p.Room.BroadcastVisible(fmt.Sprintf("%s kieruje swój atak na %s!", p.Desc.CapShort(pl.MIA), npc.Desc.ShortForm(pl.BIE, false)), p)
+			w.startCombat(p.Living, npc.Living)
+			return
+		}
 		p.Send(fmt.Sprintf("Rzucasz się na %s!", npc.Desc.ShortForm(pl.BIE, false)))
 		p.Room.BroadcastVisible(fmt.Sprintf("%s atakuje %s!", p.Desc.CapShort(pl.MIA), npc.Desc.ShortForm(pl.BIE, false)), p)
 		w.startCombat(p.Living, npc.Living)
-		w.executeCombatRound(p.Living, npc.Living)
+		if w.tickCount-p.LastAttackTick >= 2 {
+			p.LastAttackTick = w.tickCount
+			w.executeCombatRound(p.Living, npc.Living)
+		}
 		return
 	}
 	p.Send("Nie widzisz tu takiego przeciwnika.")
@@ -1162,6 +1201,12 @@ func (w *World) cmdGive(p *Player, args string) {
 			}
 			continue
 		}
+		if it.IsContainer && len(it.Items) > 0 {
+			if !acceptedAny {
+				p.Send("Najpierw opróżnij ten pojemnik, zanim go komuś oddasz.")
+			}
+			continue
+		}
 		ctx := w.newContext(p, p.Room, it, targetNPC)
 		res, err := w.VM.Call(targetNPC.VMObject, "OnGive", []vm.Value{vm.NewStringValue(it.ScriptPath)}, ctx)
 		if err != nil {
@@ -1194,6 +1239,7 @@ func (w *World) cmdGive(p *Player, args string) {
 }
 
 func (w *World) cmdSay(p *Player, text string) {
+	text = SanitizeUserText(text, 400)
 	if text == "" {
 		p.Send("Co chcesz powiedzieć?")
 		return

@@ -36,7 +36,10 @@ type PushContextOperation struct {
 }
 
 func (o *PushContextOperation) Execute(ef *ExecutionFrame) error {
-	contextName := ef.GetFromStringPool(o.contextNameIndex)
+	contextName, err := ef.getFromStringPool(o.contextNameIndex)
+	if err != nil {
+		return err
+	}
 	context, err := ef.getObjectFromContext(contextName)
 	if err != nil {
 		return err
@@ -74,7 +77,7 @@ func (o *MethodCallOperation) Execute(ef *ExecutionFrame) error {
 		return fmt.Errorf("value is not a method: %v", method)
 	}
 
-	return ef.callWithArgs(objectValue, method, o.argCount, o.discardResult)
+	return ef.callWithArgs(objectValue, method, o.argCount, o.discardResult, !o.discardResult)
 }
 
 func (o *MethodCallOperation) String() string {
@@ -143,7 +146,10 @@ func (o *AddOperation) Execute(ef *ExecutionFrame) error {
 	if a == nil || b == nil {
 		return fmt.Errorf("cannot add nil values")
 	}
-	c := b.Add(a)
+	c, err := addSafe(b, a)
+	if err != nil {
+		return err
+	}
 	return ef.valueStack.pushSafe(c)
 }
 
@@ -165,7 +171,11 @@ func (o *SubOperation) Execute(ef *ExecutionFrame) error {
 	if a == nil || b == nil {
 		return fmt.Errorf("cannot subtract nil values")
 	}
-	return ef.valueStack.pushSafe(b.Subtract(a))
+	c, err := subtractSafe(b, a)
+	if err != nil {
+		return err
+	}
+	return ef.valueStack.pushSafe(c)
 }
 
 type MulOperation struct{}
@@ -184,7 +194,11 @@ func (o *MulOperation) Execute(ef *ExecutionFrame) error {
 	if a == nil || b == nil {
 		return fmt.Errorf("cannot multiply nil values")
 	}
-	return ef.valueStack.pushSafe(b.Multiply(a))
+	c, err := multiplySafe(b, a)
+	if err != nil {
+		return err
+	}
+	return ef.valueStack.pushSafe(c)
 }
 
 type DivOperation struct{}
@@ -375,7 +389,11 @@ type PushStringOperation struct {
 }
 
 func (o *PushStringOperation) Execute(ef *ExecutionFrame) error {
-	return ef.valueStack.pushSafe(NewStringValue(ef.GetFromStringPool(o.index)))
+	s, err := ef.getFromStringPool(o.index)
+	if err != nil {
+		return err
+	}
+	return ef.valueStack.pushSafe(NewStringValue(s))
 }
 
 func (o *PushStringOperation) String() string { return "SPUSH " + strconv.Itoa(o.index) }
@@ -649,7 +667,10 @@ type LoadFieldOperation struct {
 func (o *LoadFieldOperation) String() string { return "LOADF " + strconv.Itoa(o.nameIndex) }
 
 func (o *LoadFieldOperation) Execute(ef *ExecutionFrame) error {
-	name := ef.GetFromStringPool(o.nameIndex)
+	name, err := ef.getFromStringPool(o.nameIndex)
+	if err != nil {
+		return err
+	}
 	if ef.self == nil {
 		return fmt.Errorf("cannot load field %q without self object", name)
 	}
@@ -667,7 +688,10 @@ func (o *StoreFieldOperation) Execute(ef *ExecutionFrame) error {
 	if err != nil {
 		return err
 	}
-	name := ef.GetFromStringPool(o.nameIndex)
+	name, err := ef.getFromStringPool(o.nameIndex)
+	if err != nil {
+		return err
+	}
 	if ef.self == nil {
 		logrus.Debugf("StoreField %q without self object", name)
 		return fmt.Errorf("cannot store field %q without self object", name)

@@ -5,6 +5,7 @@ import (
 	"hash/fnv"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -369,6 +370,9 @@ func (vg *VirtualGrid) ParsePath(path string) (int, int, bool) {
 	if x < 0 || x >= vg.Spec.Width || y < 0 || y >= vg.Spec.Height {
 		return 0, 0, false
 	}
+	if vg.CellPath(x, y) != path {
+		return 0, 0, false
+	}
 	return x, y, true
 }
 
@@ -382,6 +386,71 @@ func (vg *VirtualGrid) biomeAt(x, y int) GridBiomeSpec {
 	return b
 }
 
+func (vg *VirtualGrid) ensureExitsAndMeta(r *Room, x, y int) {
+	biome := vg.biomeAt(x, y)
+	r.Props["virtual_grid"] = vg.Spec.ID
+	r.Props["virtual_biome"] = biome.Name
+	r.Props["virtual_x"] = x
+	r.Props["virtual_y"] = y
+
+	addIfMissing := func(dir, target string) {
+		if _, exists := r.FindExit(dir); exists {
+			return
+		}
+		ex := Exit{Direction: dir, Display: dir, TargetRoom: target}
+		if info, ok := LookupDirection(dir); ok {
+			ex.Direction = info.Canonical
+			ex.Display = info.Display
+			ex.Aliases = info.Aliases
+		}
+		r.Exits = append(r.Exits, ex)
+	}
+
+	// Portals take precedence over default grid neighbor exits in the same direction.
+	for _, p := range vg.Spec.Portals {
+		if p.X == x && p.Y == y {
+			addIfMissing(p.Dir, strings.TrimSuffix(p.Target, ".gms"))
+		}
+	}
+	if y > 0 {
+		addIfMissing("polnoc", vg.CellPath(x, y-1))
+	}
+	if y < vg.Spec.Height-1 {
+		addIfMissing("poludnie", vg.CellPath(x, y+1))
+	}
+	if x < vg.Spec.Width-1 {
+		addIfMissing("wschod", vg.CellPath(x+1, y))
+	}
+	if x > 0 {
+		addIfMissing("zachod", vg.CellPath(x-1, y))
+	}
+}
+
+func (vg *VirtualGrid) spawnEncounters(w *World, r *Room, x, y int) {
+	biome := vg.biomeAt(x, y)
+	salt := uint64(y*vg.Spec.Width + x)
+	for _, enc := range biome.Encounters {
+		if enc.NPC == "" || enc.EveryN <= 0 {
+			continue
+		}
+		if (int(salt)+enc.Offset)%enc.EveryN == 0 {
+			already := false
+			targetScript := strings.TrimSuffix(enc.NPC, ".gms")
+			for _, n := range r.NPCs {
+				if n.Alive && n.ScriptPath == targetScript {
+					already = true
+					break
+				}
+			}
+			if !already {
+				if _, err := w.SpawnNPC(enc.NPC, r); err != nil {
+					logrus.Errorf("VirtualGrid %q encounter spawn %q failed: %v", vg.Spec.ID, enc.NPC, err)
+				}
+			}
+		}
+	}
+}
+
 func (vg *VirtualGrid) MaterializeRoom(w *World, x, y int) *Room {
 	path := vg.CellPath(x, y)
 	biome := vg.biomeAt(x, y)
@@ -389,10 +458,6 @@ func (vg *VirtualGrid) MaterializeRoom(w *World, x, y int) *Room {
 
 	r := NewRoom(path, nil)
 	r.BaseLight = 1
-	r.Props["virtual_grid"] = vg.Spec.ID
-	r.Props["virtual_biome"] = biome.Name
-	r.Props["virtual_x"] = x
-	r.Props["virtual_y"] = y
 
 	shortBase := deterministicPick(vg.Spec.Seed, salt*37+1, biome.Shorts)
 	if shortBase == "" {
@@ -416,42 +481,8 @@ func (vg *VirtualGrid) MaterializeRoom(w *World, x, y int) *Room {
 		r.RoomItems = append(r.RoomItems, RoomItem{Keywords: it.Keywords, Description: it.Description})
 	}
 
-	addDir := func(dir, target string) {
-		ex := Exit{Direction: dir, Display: dir, TargetRoom: target}
-		if info, ok := LookupDirection(dir); ok {
-			ex.Direction = info.Canonical
-			ex.Display = info.Display
-			ex.Aliases = info.Aliases
-		}
-		r.Exits = append(r.Exits, ex)
-	}
-
-	if y > 0 {
-		addDir("polnoc", vg.CellPath(x, y-1))
-	}
-	if y < vg.Spec.Height-1 {
-		addDir("poludnie", vg.CellPath(x, y+1))
-	}
-	if x < vg.Spec.Width-1 {
-		addDir("wschod", vg.CellPath(x+1, y))
-	}
-	if x > 0 {
-		addDir("zachod", vg.CellPath(x-1, y))
-	}
-	for _, p := range vg.Spec.Portals {
-		if p.X == x && p.Y == y {
-			addDir(p.Dir, strings.TrimSuffix(p.Target, ".gms"))
-		}
-	}
-
-	for _, enc := range biome.Encounters {
-		if enc.NPC == "" || enc.EveryN <= 0 {
-			continue
-		}
-		if (int(salt)+enc.Offset)%enc.EveryN == 0 {
-			_, _ = w.SpawnNPC(enc.NPC, r)
-		}
-	}
+	vg.ensureExitsAndMeta(r, x, y)
+	vg.spawnEncounters(w, r, x, y)
 	return r
 }
 
@@ -494,12 +525,24 @@ func (w *World) LoadGrid(relPath string) (*VirtualGrid, error) {
 }
 
 func (w *World) materializeVirtualRoom(path string) (*Room, bool) {
-	for _, vr := range w.Routes {
+	routeIDs := make([]string, 0, len(w.Routes))
+	for id := range w.Routes {
+		routeIDs = append(routeIDs, id)
+	}
+	sort.Strings(routeIDs)
+	for _, id := range routeIDs {
+		vr := w.Routes[id]
 		if idx, ok := vr.PathToIdx[path]; ok {
 			return vr.MaterializeRoom(w, idx), true
 		}
 	}
-	for _, vg := range w.Grids {
+	gridIDs := make([]string, 0, len(w.Grids))
+	for id := range w.Grids {
+		gridIDs = append(gridIDs, id)
+	}
+	sort.Strings(gridIDs)
+	for _, id := range gridIDs {
+		vg := w.Grids[id]
 		if x, y, ok := vg.ParsePath(path); ok {
 			return vg.MaterializeRoom(w, x, y), true
 		}
@@ -507,12 +550,29 @@ func (w *World) materializeVirtualRoom(path string) (*Room, bool) {
 	return nil, false
 }
 
-// attachVirtualRouteMeta ensures hand-crafted .gms landmark/override rooms on a VirtualRoute receive metadata and missing route exits.
+// attachVirtualRouteMeta ensures hand-crafted .gms landmark/override rooms on any VirtualRoute
+// or VirtualGrid receive metadata and all missing route/grid exits deterministically.
 func (w *World) attachVirtualRouteMeta(path string, r *Room) {
-	for _, vr := range w.Routes {
+	routeIDs := make([]string, 0, len(w.Routes))
+	for id := range w.Routes {
+		routeIDs = append(routeIDs, id)
+	}
+	sort.Strings(routeIDs)
+	for _, id := range routeIDs {
+		vr := w.Routes[id]
 		if idx, ok := vr.PathToIdx[path]; ok {
 			vr.ensureExitsAndMeta(r, idx)
-			return
+		}
+	}
+	gridIDs := make([]string, 0, len(w.Grids))
+	for id := range w.Grids {
+		gridIDs = append(gridIDs, id)
+	}
+	sort.Strings(gridIDs)
+	for _, id := range gridIDs {
+		vg := w.Grids[id]
+		if x, y, ok := vg.ParsePath(path); ok {
+			vg.ensureExitsAndMeta(r, x, y)
 		}
 	}
 }

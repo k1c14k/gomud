@@ -46,8 +46,9 @@ func TestGMCPMudletProtocolFlowPrivacyAndSchemaFile(t *testing.T) {
 		t.Fatalf("schema missing top-level properties")
 	}
 	for _, pkg := range []string{
-		"Core.Hello", "Core.Supports.Set", "Char.Info", "Char.Vitals", "Char.Status",
-		"Char.Stats", "Char.Money", "Room.Info", "Room.Entities", "Transport.Info", "Comm.Channel.Text",
+		"Core.Hello", "Core.Supports.Set", "Core.Ping", "Core.KeepAlive",
+		"Char.Info", "Char.Vitals", "Char.Status", "Char.Stats", "Char.Money",
+		"Room.Info", "Room.Entities", "Transport.Info", "Comm.Channel.Text", "World.Time",
 	} {
 		if _, exists := props[pkg]; !exists {
 			t.Errorf("docs/gmcp/schema.json missing package definition %q", pkg)
@@ -104,7 +105,7 @@ func Init() {
 	tc.waitFor("Podaj imię")
 
 	// Mudlet handshake before login
-	gmcpIn <- GMCPMessage{Package: "__enable__"}
+	gmcpIn <- GMCPMessage{Control: GMCPControlEnable}
 	gmcpIn <- GMCPMessage{Package: "Core.Hello", Data: []byte(`{"client":"Mudlet","version":"4.17"}`)}
 	gmcpIn <- GMCPMessage{Package: "Core.Supports.Set", Data: []byte(`["Core 1","Char 1","Room 1","Transport 1","Comm 1"]`)}
 

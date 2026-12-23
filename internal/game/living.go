@@ -182,12 +182,10 @@ func (l *Living) ManaDesc() string {
 	default:
 		idx = 0
 	}
-	desc := ml.ManaDescs[idx]
-	if l.Gender == "female" {
-		desc = strings.Replace(desc, "przepełniony", "przepełniona", 1)
-		desc = strings.Replace(desc, "wyczerpany", "wyczerpana", 1)
+	if l.Gender == "female" && ml.ManaDescsFemale[idx] != "" {
+		return ml.ManaDescsFemale[idx]
 	}
-	return desc
+	return ml.ManaDescs[idx]
 }
 
 func (l *Living) ParadoxDesc() string {
@@ -392,13 +390,22 @@ func (l *Living) RemoveItem(it *Item) bool {
 	return false
 }
 
+func (l *Living) nextCoinID() string {
+	if l != nil && l.WorldRef != nil {
+		return l.WorldRef.nextID("coin")
+	}
+	return "coin"
+}
+
 func (l *Living) SyncMoney() {
 	reg := l.currencies()
-	defCoin := reg.DefaultCoinID()
+	defSys := reg.DefaultSystemID()
 	total := 0
 	for _, it := range l.Inventory {
-		if it.IsMoney && it.effectiveCoinID(reg) == defCoin {
-			total += it.UnitQty()
+		if it.IsMoney && it.effectiveCurrencyID(reg) == defSys {
+			if cs, ok := reg.CoinByID(it.effectiveCoinID(reg)); ok {
+				total += it.UnitQty() * cs.UnitsInSystem
+			}
 		}
 	}
 	l.Money = total
@@ -406,7 +413,7 @@ func (l *Living) SyncMoney() {
 
 func (l *Living) GetCoinCount(coinID string) int {
 	reg := l.currencies()
-	if coinID == reg.DefaultCoinID() {
+	if cs, ok := reg.CoinByID(coinID); ok && cs.SystemID == reg.DefaultSystemID() {
 		_ = l.GetMoney()
 	}
 	total := 0
@@ -420,17 +427,21 @@ func (l *Living) GetCoinCount(coinID string) int {
 
 func (l *Living) GetMoney() int {
 	reg := l.currencies()
-	defCoin := reg.DefaultCoinID()
+	defSys := reg.DefaultSystemID()
 	hasStack := false
 	total := 0
 	for _, it := range l.Inventory {
-		if it.IsMoney && it.effectiveCoinID(reg) == defCoin {
+		if it.IsMoney && it.effectiveCurrencyID(reg) == defSys {
 			hasStack = true
-			total += it.UnitQty()
+			if cs, ok := reg.CoinByID(it.effectiveCoinID(reg)); ok {
+				total += it.UnitQty() * cs.UnitsInSystem
+			}
 		}
 	}
 	if !hasStack && l.Money > 0 {
-		l.Inventory = append(l.Inventory, reg.NewCoinItem("money_sync", defCoin, l.Money))
+		for _, ca := range reg.SplitIntoCoins(defSys, l.Money) {
+			l.Inventory = append(l.Inventory, reg.NewCoinItem(l.nextCoinID(), ca.Coin.ID, ca.Qty))
+		}
 		return l.Money
 	}
 	l.Money = total
@@ -441,7 +452,7 @@ func (l *Living) GetMoney() int {
 func (l *Living) GetCurrency(systemID string) int {
 	reg := l.currencies()
 	sys := reg.GetSystem(systemID)
-	if sys.ID == reg.DefaultSystemID() && len(sys.CoinsDescOrder) == 1 {
+	if sys.ID == reg.DefaultSystemID() {
 		return l.GetMoney()
 	}
 	total := 0
@@ -469,11 +480,11 @@ func (l *Living) AddCurrency(systemID string, baseUnits int) {
 	}
 	reg := l.currencies()
 	sys := reg.GetSystem(systemID)
-	if sys.ID == reg.DefaultSystemID() && len(sys.CoinsDescOrder) == 1 {
+	if sys.ID == reg.DefaultSystemID() {
 		_ = l.GetMoney()
 	}
 	for _, ca := range reg.SplitIntoCoins(sys.ID, baseUnits) {
-		l.ForceAddItem(reg.NewCoinItem("coin", ca.Coin.ID, ca.Qty))
+		l.ForceAddItem(reg.NewCoinItem(l.nextCoinID(), ca.Coin.ID, ca.Qty))
 	}
 }
 
@@ -524,7 +535,7 @@ func (l *Living) SpendCurrency(systemID string, baseUnits int) bool {
 	l.Inventory = kept
 	if newTotal > 0 {
 		for _, ca := range reg.SplitIntoCoins(sys.ID, newTotal) {
-			l.ForceAddItem(reg.NewCoinItem("coin", ca.Coin.ID, ca.Qty))
+			l.ForceAddItem(reg.NewCoinItem(l.nextCoinID(), ca.Coin.ID, ca.Qty))
 		}
 	}
 	l.SyncMoney()

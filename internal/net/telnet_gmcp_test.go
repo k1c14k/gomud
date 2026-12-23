@@ -51,10 +51,10 @@ func TestTelnetGMCPNegotiationInboundAndOutboundFrames(t *testing.T) {
 
 	connRead <- ConnectionRead{length: len(clientPayload), data: clientPayload}
 
-	// Expect __enable__, Core.Hello, Core.Supports.Set on gmcpIn AND "spojrz" cleanly on lineIn
+	// Expect GMCPControlEnable, Core.Hello, Core.Supports.Set on gmcpIn AND "spojrz" cleanly on lineIn
 	gotEnable := <-gmcpIn
-	if gotEnable.Package != "__enable__" {
-		t.Fatalf("expected __enable__, got %+v", gotEnable)
+	if gotEnable.Control != game.GMCPControlEnable {
+		t.Fatalf("expected GMCPControlEnable, got %+v", gotEnable)
 	}
 	gotHello := <-gmcpIn
 	if gotHello.Package != "Core.Hello" || string(gotHello.Data) != `{"client":"Mudlet","version":"4.17"}` {

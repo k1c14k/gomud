@@ -522,9 +522,14 @@ func FormatCoinAmounts(parts []CoinAmount, c pl.Case) string {
 	return strings.Join(strs, ", ")
 }
 
-// ConvertValueToCurrency converts a base item value into base units of systemID.
+// ConvertValueToCurrency converts a base item value into base units of systemID (minimum 1 when positive).
 func (reg *CurrencyRegistry) ConvertValueToCurrency(baseValue int, systemID string, mult float64) int {
-	if baseValue <= 0 {
+	return reg.ConvertBuyPrice(baseValue, systemID, mult)
+}
+
+// ConvertBuyPrice converts a base value into a buy/fee price in systemID (0 when baseValue<=0 or mult<=0; otherwise min 1).
+func (reg *CurrencyRegistry) ConvertBuyPrice(baseValue int, systemID string, mult float64) int {
+	if baseValue <= 0 || mult <= 0 {
 		return 0
 	}
 	sys := reg.GetSystem(systemID)
@@ -532,6 +537,21 @@ func (reg *CurrencyRegistry) ConvertValueToCurrency(baseValue int, systemID stri
 	p := int(math.Round(raw))
 	if p < 1 {
 		p = 1
+	}
+	return p
+}
+
+// ConvertSellPrice converts a base value into a shop sell payout in systemID.
+// Uses floor rounding (and returns 0 when < 1 unit) to prevent cross-currency rounding arbitrage.
+func (reg *CurrencyRegistry) ConvertSellPrice(baseValue int, systemID string, mult float64) int {
+	if baseValue <= 0 || mult <= 0 {
+		return 0
+	}
+	sys := reg.GetSystem(systemID)
+	raw := (float64(baseValue) * mult) / float64(sys.BaseValuePerUnit)
+	p := int(math.Floor(raw))
+	if p < 0 {
+		return 0
 	}
 	return p
 }

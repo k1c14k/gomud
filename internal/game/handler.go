@@ -6,6 +6,7 @@ import (
 	"goMud/internal/vm"
 	"os"
 	"path/filepath"
+	"sync"
 
 	"github.com/sirupsen/logrus"
 )
@@ -14,15 +15,22 @@ type Handler struct {
 	lineChannel        chan string
 	lineSendingChannel chan string
 	vmHandlerObject    *vm.Object
-	context            HandlerContext
+	context            *HandlerContext
+	done               chan struct{}
+	closeOnce          sync.Once
 }
 
 func (h *Handler) handleLines() {
+	defer h.closeOnce.Do(func() { close(h.done) })
 	channel := vm.GetCommandChannel()
 	h.prepareContext()
 	logrus.Debug("Handler started")
 	for line := range h.lineChannel {
-		channel <- vm.NewMethodCallCommand(*h.vmHandlerObject, "HandleLine", []vm.Value{vm.NewStringValue(line)}, &h.context)
+		select {
+		case channel <- vm.NewMethodCallCommand(*h.vmHandlerObject, "HandleLine", []vm.Value{vm.NewStringValue(line)}, h.context):
+		case <-h.done:
+			return
+		}
 	}
 }
 
@@ -66,7 +74,8 @@ func NewHandlerWithGMCP(lineChannel chan string, lineSendingChannel chan string,
 		lineChannel:        lineChannel,
 		lineSendingChannel: lineSendingChannel,
 		vmHandlerObject:    vmHandlerObject,
-		context:            *newHandlerContext(),
+		context:            newHandlerContext(),
+		done:               make(chan struct{}),
 	}
 	go handler.handleLines()
 	return handler, nil
@@ -76,7 +85,13 @@ func (h *Handler) newPlayerObject(lineChannel chan string) *vm.Object {
 	class := vm.NewEmptyClass("<player>")
 	fromClass := vm.NewObjectFromClass(*class)
 	class.RegisterInternalMethod("Send", 1, 0, func(values []vm.Value) []vm.Value {
-		lineChannel <- values[0].String()
+		msg := values[0].String()
+		select {
+		case <-h.done:
+		case lineChannel <- msg:
+		default:
+			logrus.Warn("Dropping legacy handler outbound message: send queue full")
+		}
 		return []vm.Value{}
 	})
 	class.RegisterInternalMethod("String", 0, 1, func(values []vm.Value) []vm.Value {
@@ -100,5 +115,9 @@ func (h *Handler) newPlayerObject(lineChannel chan string) *vm.Object {
 }
 
 func loadStartingLocation() (*vm.Object, error) {
-	return getOrInitializeRoom("locations/room_a")
+	startRoom := config.GetConfig().MudlibConfig.StartingRoom
+	if startRoom == "" {
+		startRoom = "locations/room_a"
+	}
+	return getOrInitializeRoom(startRoom)
 }

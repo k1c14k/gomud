@@ -1,7 +1,6 @@
 package game
 
 import (
-	"fmt"
 	"goMud/internal/pl"
 	"math/rand"
 	"strings"
@@ -13,9 +12,9 @@ type ForageDrop struct {
 	Weight   int
 }
 
-// ForageConfig configures scavenging ("scrap") or gathering ("gather") in a Room.
+// ForageConfig configures room foraging/scavenging modes.
 type ForageConfig struct {
-	Mode       string // "scrap" (PZ) or "gather" (WR)
+	Mode       string // mudlib-registered mode key (e.g. "scrap", "gather")
 	MaxCharges int
 	Charges    int
 	PhysCost   int
@@ -64,7 +63,7 @@ func (w *World) cmdForage(p *Player, verb, _ string) {
 		return
 	}
 	if r.Forage == nil || len(r.Forage.Drops) == 0 {
-		if verb == "zbierz" || verb == "zbieraj" || verb == "gather" {
+		if verb == "zbierz" || verb == "zbieraj" {
 			p.Send("Nie widać tu niczego wartego zbierania.")
 		} else {
 			p.Send("Rozglądasz się uważnie, ale nie ma tu niczego wartego przeszukania.")
@@ -108,8 +107,9 @@ func (w *World) cmdForage(p *Player, verb, _ string) {
 		return
 	}
 
-	if p.Resting {
+	if p.Resting || p.Meditating {
 		p.Resting = false
+		p.Meditating = false
 		p.Send("Podnosisz się z miejsca i zabierasz do przeszukiwania okolicy.")
 	}
 
@@ -138,7 +138,7 @@ func (w *World) cmdForage(p *Player, verb, _ string) {
 	// ~18% chance to come up empty-handed (without depleting a room charge)
 	if rand.Intn(100) < 18 {
 		p.Send(modeSpec.MissSelfMsg)
-		r.BroadcastVisible(fmt.Sprintf(modeSpec.MissRoomMsg, p.Desc.CapShort(pl.MIA)), p)
+		r.BroadcastVisible(safeFmtString(modeSpec.MissRoomMsg, p.Desc.CapShort(pl.MIA)), p)
 		return
 	}
 
@@ -158,10 +158,10 @@ func (w *World) cmdForage(p *Player, verb, _ string) {
 	}
 
 	if placedOnGround {
-		p.Send(fmt.Sprintf(modeSpec.FindDropMsg, it.Desc.ShortForm(pl.BIE, false)))
+		p.Send(safeFmtString(modeSpec.FindDropMsg, it.Desc.ShortForm(pl.BIE, false)))
 	} else {
-		p.Send(fmt.Sprintf(modeSpec.FindSelfMsg, it.Desc.ShortForm(pl.BIE, false)))
+		p.Send(safeFmtString(modeSpec.FindSelfMsg, it.Desc.ShortForm(pl.BIE, false)))
 	}
-	r.BroadcastVisible(fmt.Sprintf(modeSpec.FindRoomMsg, p.Desc.CapShort(pl.MIA), it.Desc.ShortForm(pl.BIE, false)), p)
+	r.BroadcastVisible(safeFmtString(modeSpec.FindRoomMsg, p.Desc.CapShort(pl.MIA), it.Desc.ShortForm(pl.BIE, false)), p)
 	w.pushGMCPCharVitals(p, false)
 }

@@ -158,8 +158,12 @@ func itemGroupKey(it *Item, owner *Living) string {
 	b.WriteByte('|')
 	b.WriteString(it.Desc.ShortForm(pl.MIA, false))
 	if it.IsMoney {
+		var reg *CurrencyRegistry
+		if owner != nil {
+			reg = owner.currencies()
+		}
 		b.WriteString("|money|")
-		b.WriteString(it.effectiveCoinID(nil))
+		b.WriteString(it.effectiveCoinID(reg))
 	}
 	if it.IsLight && it.Lit {
 		b.WriteString("|lit")
@@ -257,6 +261,30 @@ func (it *Item) ContentsVolume() int {
 	return total
 }
 
+// Contains reports whether target is equal to it or nested anywhere inside it.Items (cycle-safe).
+func (it *Item) Contains(target *Item) bool {
+	if it == nil || target == nil {
+		return false
+	}
+	return it.containsVisited(target, make(map[*Item]bool))
+}
+
+func (it *Item) containsVisited(target *Item, seen map[*Item]bool) bool {
+	if it == target {
+		return true
+	}
+	if seen[it] {
+		return false
+	}
+	seen[it] = true
+	for _, child := range it.Items {
+		if child.containsVisited(target, seen) {
+			return true
+		}
+	}
+	return false
+}
+
 func (it *Item) CanAccept(child *Item) error {
 	if !it.IsContainer {
 		return fmt.Errorf("%s nie jest pojemnikiem.", it.Desc.CapShort(pl.MIA))
@@ -264,8 +292,8 @@ func (it *Item) CanAccept(child *Item) error {
 	if !it.Open && !it.IsCorpse {
 		return fmt.Errorf("%s jest zamknięta.", it.Desc.CapShort(pl.MIA))
 	}
-	if child == it {
-		return fmt.Errorf("Nie możesz włożyć przedmiotu do samego siebie.")
+	if child == it || child.Contains(it) {
+		return fmt.Errorf("Nie możesz włożyć pojemnika do samego siebie ani do jego zawartości.")
 	}
 	if it.MaxWeight > 0 && it.ContentsWeight()+child.TotalWeight() > it.MaxWeight {
 		return fmt.Errorf("W %s nie ma już miejsca (zbyt ciężkie).", it.Desc.ShortForm(pl.MIE, false))
@@ -276,11 +304,18 @@ func (it *Item) CanAccept(child *Item) error {
 	return nil
 }
 
-func (it *Item) AddItem(child *Item) {
+func (it *Item) AddItem(child *Item, regs ...*CurrencyRegistry) {
+	if child == nil || child == it || child.Contains(it) {
+		return
+	}
+	var reg *CurrencyRegistry
+	if len(regs) > 0 {
+		reg = regs[0]
+	}
 	if child.IsMoney {
-		cid := child.effectiveCoinID(nil)
+		cid := child.effectiveCoinID(reg)
 		for _, existing := range it.Items {
-			if existing.IsMoney && existing.effectiveCoinID(nil) == cid {
+			if existing.IsMoney && existing.effectiveCoinID(reg) == cid {
 				existing.Quantity += child.UnitQty()
 				return
 			}
@@ -357,7 +392,7 @@ func (it *Item) InspectText() string {
 	return it.InspectTextFor(24)
 }
 
-func (it *Item) InspectTextFor(intel int) string {
+func (it *Item) InspectTextFor(intel int, regs ...*CurrencyRegistry) string {
 	maxQuick := pl.MaxQuickCount(intel)
 	var b strings.Builder
 	b.WriteString(strings.TrimRight(it.Long, "\n"))
@@ -442,7 +477,17 @@ func (it *Item) InspectTextFor(intel int) string {
 					b.WriteString("  - " + line + "\n")
 				}
 				if it.CorpseMoney > 0 {
-					b.WriteString("  - " + pl.FormatCounted(newFallbackMoneyDescriptor(), it.CorpseMoney, pl.BIE, maxQuick, false) + "\n")
+					var reg *CurrencyRegistry
+					if len(regs) > 0 && regs[0] != nil {
+						reg = regs[0]
+					} else {
+						reg = sharedFallbackCurrencies
+					}
+					desc := newFallbackMoneyDescriptor()
+					if cs, ok := reg.CoinByID(reg.DefaultCoinID()); ok && cs.NewDesc != nil {
+						desc = cs.NewDesc()
+					}
+					b.WriteString("  - " + pl.FormatCounted(desc, it.CorpseMoney, pl.BIE, maxQuick, false) + "\n")
 				}
 			}
 		}

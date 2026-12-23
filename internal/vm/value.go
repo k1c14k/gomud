@@ -2,6 +2,8 @@ package vm
 
 import (
 	"fmt"
+	"reflect"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -101,6 +103,10 @@ func IsTruthy(v Value) bool {
 }
 
 func ValueEqual(a, b Value) bool {
+	return valueEqualVisited(a, b, make(map[[2]uintptr]bool))
+}
+
+func valueEqualVisited(a, b Value, seen map[[2]uintptr]bool) bool {
 	if IsNilValue(a) && IsNilValue(b) {
 		return true
 	}
@@ -132,18 +138,45 @@ func ValueEqual(a, b Value) bool {
 		return false
 	}
 	if aa, ok := a.(*ArrayValue); ok {
-		if ab, ok := b.(*ArrayValue); ok {
-			if len(aa.Elements) != len(ab.Elements) {
-				return false
-			}
-			for i := range aa.Elements {
-				if !ValueEqual(aa.Elements[i], ab.Elements[i]) {
-					return false
-				}
-			}
+		ab, ok := b.(*ArrayValue)
+		if !ok || len(aa.Elements) != len(ab.Elements) {
+			return false
+		}
+		if aa == ab {
 			return true
 		}
-		return false
+		pair := [2]uintptr{reflect.ValueOf(aa).Pointer(), reflect.ValueOf(ab).Pointer()}
+		if seen[pair] {
+			return true
+		}
+		seen[pair] = true
+		for i := range aa.Elements {
+			if !valueEqualVisited(aa.Elements[i], ab.Elements[i], seen) {
+				return false
+			}
+		}
+		return true
+	}
+	if ma, ok := a.(*MapValue); ok {
+		mb, ok := b.(*MapValue)
+		if !ok || len(ma.Entries) != len(mb.Entries) {
+			return false
+		}
+		if ma == mb {
+			return true
+		}
+		pair := [2]uintptr{reflect.ValueOf(ma).Pointer(), reflect.ValueOf(mb).Pointer()}
+		if seen[pair] {
+			return true
+		}
+		seen[pair] = true
+		for k, va := range ma.Entries {
+			vb, exists := mb.Entries[k]
+			if !exists || !valueEqualVisited(va, vb, seen) {
+				return false
+			}
+		}
+		return true
 	}
 	return false
 }
@@ -300,16 +333,47 @@ func (a *ArrayValue) isTruthy() bool         { return len(a.Elements) > 0 }
 func (a *ArrayValue) equalValue(v Value) Value {
 	return BooleanValue{Value: ValueEqual(a, v)}
 }
-func (a *ArrayValue) String() string {
-	parts := make([]string, len(a.Elements))
-	for i, el := range a.Elements {
-		if el == nil {
-			parts[i] = "nil"
-		} else {
-			parts[i] = el.String()
-		}
+func valueStringVisited(v Value, seen map[uintptr]bool) string {
+	if v == nil {
+		return "nil"
 	}
-	return "[" + strings.Join(parts, ", ") + "]"
+	switch x := v.(type) {
+	case *ArrayValue:
+		ptr := reflect.ValueOf(x).Pointer()
+		if seen[ptr] {
+			return "[...]"
+		}
+		seen[ptr] = true
+		defer delete(seen, ptr)
+		parts := make([]string, len(x.Elements))
+		for i, el := range x.Elements {
+			parts[i] = valueStringVisited(el, seen)
+		}
+		return "[" + strings.Join(parts, ", ") + "]"
+	case *MapValue:
+		ptr := reflect.ValueOf(x).Pointer()
+		if seen[ptr] {
+			return "{...}"
+		}
+		seen[ptr] = true
+		defer delete(seen, ptr)
+		keys := make([]string, 0, len(x.Entries))
+		for k := range x.Entries {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		parts := make([]string, 0, len(keys))
+		for _, k := range keys {
+			parts = append(parts, fmt.Sprintf("%q: %s", k, valueStringVisited(x.Entries[k], seen)))
+		}
+		return "{" + strings.Join(parts, ", ") + "}"
+	default:
+		return v.String()
+	}
+}
+
+func (a *ArrayValue) String() string {
+	return valueStringVisited(a, make(map[uintptr]bool))
 }
 
 // --- MapValue ---
@@ -335,13 +399,5 @@ func (m *MapValue) equalValue(v Value) Value {
 	return BooleanValue{Value: ValueEqual(m, v)}
 }
 func (m *MapValue) String() string {
-	parts := make([]string, 0, len(m.Entries))
-	for k, v := range m.Entries {
-		valStr := "nil"
-		if v != nil {
-			valStr = v.String()
-		}
-		parts = append(parts, fmt.Sprintf("%q: %s", k, valStr))
-	}
-	return "{" + strings.Join(parts, ", ") + "}"
+	return valueStringVisited(m, make(map[uintptr]bool))
 }

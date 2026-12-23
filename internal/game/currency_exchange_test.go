@@ -196,12 +196,12 @@ func Init() {
 	p.send("e")
 	p.waitFor("Kram Królewski")
 	p.send("sprzedaj maczete")
-	p.waitFor("Sprzedajesz maczetę za 1 srebrnego grosza, 2 fenigi.")
+	p.waitFor("Sprzedajesz maczetę za 1 srebrnego grosza, 1 feniga.")
 
 	p.send("ekwipunek")
 	invOut := p.waitFor("Srebrny grosz")
-	if !strings.Contains(invOut, "Dwa fenigi") || !strings.Contains(invOut, "Wiele miedziaków") {
-		t.Errorf("expected separate physical stacks of miedziaki, grosz, and fenigi, got:\n%s", invOut)
+	if !strings.Contains(invOut, "Fenig") || !strings.Contains(invOut, "Wiele miedziaków") {
+		t.Errorf("expected separate physical stacks of miedziaki, grosz, and fenig, got:\n%s", invOut)
 	}
 
 	p.send("w")
@@ -216,8 +216,8 @@ func Init() {
 		balAfter = w.Players["kupiec"].GetCurrency("korony")
 		return nil
 	})
-	if balAfter != 9 {
-		t.Fatalf("expected 9 fenigs left after spending 5 from 14, got %d", balAfter)
+	if balAfter != 8 {
+		t.Fatalf("expected 8 fenigs left after spending 5 from 13, got %d", balAfter)
 	}
 
 	p.send("odloz 2 fenigi")
@@ -259,7 +259,7 @@ func Init() {
 		reloadedBal = w.Players["kupiec"].GetCurrency("korony")
 		return nil
 	})
-	if reloadedBal != 21 {
-		t.Fatalf("expected 21 fenigs persisted after reconnect, got %d", reloadedBal)
+	if reloadedBal != 20 {
+		t.Fatalf("expected 20 fenigs persisted after reconnect, got %d", reloadedBal)
 	}
 }

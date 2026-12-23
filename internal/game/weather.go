@@ -195,10 +195,8 @@ func (w *World) tickClockAndWeather() {
 			cur := w.WeatherFor(dom)
 			roll := rand.Intn(100)
 			nextIdx := 0
-			if roll >= 85 && len(table) >= 3 {
-				nextIdx = 2
-			} else if roll >= 50 && len(table) >= 2 {
-				nextIdx = 1
+			if roll >= 50 && len(table) > 1 {
+				nextIdx = 1 + rand.Intn(len(table)-1)
 			}
 			next := table[nextIdx]
 			if next.Code == cur.Code {

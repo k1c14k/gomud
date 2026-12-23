@@ -72,21 +72,54 @@ func (w *World) clearCombat(liv *Living) {
 	if liv == nil {
 		return
 	}
+	wasInCombat := liv.InCombat
 	liv.InCombat = false
 	liv.CombatTarget = nil
-	if liv.Room != nil {
-		for _, p := range liv.Room.Players {
+	room := liv.Room
+	if room != nil {
+		var changedPlayers []*Player
+		for _, p := range room.Players {
 			if p.CombatTarget == liv {
 				p.InCombat = false
 				p.CombatTarget = nil
+				changedPlayers = append(changedPlayers, p)
 			}
 		}
-		for _, n := range liv.Room.NPCs {
+		for _, n := range room.NPCs {
 			if n.CombatTarget == liv {
 				n.InCombat = false
 				n.CombatTarget = nil
+				if n.Alive {
+					// Re-target another alive combatant still attacking this NPC (multiplayer combat)
+					var nextTarget *Living
+					for _, p := range room.Players {
+						if p.Alive && p.InCombat && p.CombatTarget == n.Living {
+							nextTarget = p.Living
+							break
+						}
+					}
+					if nextTarget == nil {
+						for _, other := range room.NPCs {
+							if other != n && other.Alive && other.InCombat && other.CombatTarget == n.Living {
+								nextTarget = other.Living
+								break
+							}
+						}
+					}
+					if nextTarget != nil {
+						n.InCombat = true
+						n.CombatTarget = nextTarget
+					}
+				}
 			}
 		}
+		for _, p := range changedPlayers {
+			w.pushGMCPCharStatus(p, false)
+		}
+		w.pushGMCPRoomEntitiesToRoom(room)
+	}
+	if wasInCombat && liv.IsPlayer && liv.PlayerRef != nil {
+		w.pushGMCPCharStatus(liv.PlayerRef, false)
 	}
 }
 
@@ -475,7 +508,11 @@ func (w *World) handleDeath(killer, victim *Living) {
 				}
 			}
 		}
-		room.BroadcastVisible(fmt.Sprintf("%s pada martwy na ziemię!", npc.Desc.CapShort(pl.MIA)), killer.PlayerRef)
+		var killerPlayer *Player
+		if killer != nil {
+			killerPlayer = killer.PlayerRef
+		}
+		room.BroadcastVisible(fmt.Sprintf("%s pada martwy na ziemię!", npc.Desc.CapShort(pl.MIA)), killerPlayer)
 
 		corpse := w.createCorpse(npc)
 		room.AddItem(corpse)
@@ -508,9 +545,10 @@ func (w *World) createCorpse(npc *NPC) *Item {
 	corpse.NoGet = true
 	corpse.IsCorpse = true
 	corpse.DecaySeconds = 300
-	_ = npc.GetMoney() // materialize legacy Money into physical caps stack if present
+	_ = npc.GetMoney() // materialize legacy Money into physical coins stack if present
+	reg := activeCurrencies(w)
 	for _, it := range npc.Inventory {
-		corpse.AddItem(it)
+		corpse.AddItem(it, reg)
 	}
 	npc.Inventory = nil
 	npc.Wielded = nil

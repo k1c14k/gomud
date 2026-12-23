@@ -74,10 +74,22 @@ func (c *Compiler) processNode(node *parser.AstNode) {
 func (c *Compiler) processClass(n *parser.Class) {
 	// Register all field names and method names first so forward references work.
 	for _, fl := range n.Fields {
+		if c.fields[fl.Name.Value] {
+			c.fail("duplicate field declaration: %s", fl.Name.Value)
+			return
+		}
 		c.fields[fl.Name.Value] = true
 		c.result.fields = append(c.result.fields, fl.Name.Value)
 	}
 	for _, fn := range n.Functions {
+		if fn.Name.Value == "__init_fields__" {
+			c.fail("function name %q is reserved", fn.Name.Value)
+			return
+		}
+		if c.methods[fn.Name.Value] {
+			c.fail("duplicate function declaration: %s", fn.Name.Value)
+			return
+		}
 		c.methods[fn.Name.Value] = true
 	}
 
@@ -165,6 +177,10 @@ func (c *Compiler) processArgumentDeclaration(argumentDeclaration *parser.Argume
 	typ, ok := typToType[argumentDeclaration.Typ.Name]
 	if !ok {
 		c.fail("unknown argument type: %s", argumentDeclaration.Typ.Name)
+		return
+	}
+	if function.hasIdentifierInCurrentScope(argumentDeclaration.Name.Value) {
+		c.fail("duplicate parameter name: %s", argumentDeclaration.Name.Value)
 		return
 	}
 	function.addArgument(argumentDeclaration.Name.Value, typ)
@@ -338,7 +354,12 @@ func (c *Compiler) processBinaryExpression(expression *parser.BinaryExpression, 
 	var result []AssemblyEntry
 	result = append(result, c.processExpression(&expression.Left, f)...)
 	result = append(result, c.processExpression(&expression.Right, f)...)
-	result = append(result, *NewOperationEntry(nil, tok))
+	opEntry, err := NewOperationEntrySafe(nil, tok)
+	if err != nil {
+		c.fail("%v", err)
+		return result
+	}
+	result = append(result, *opEntry)
 	return result
 }
 
@@ -401,20 +422,24 @@ func (c *Compiler) processIfStatement(statement *parser.IfStatement, f *Function
 	jumpLabelName := f.newLabel("if_jump")
 	f.addEntry(*NewJumpIfFalseEntry(nil, jumpLabelName, *statement.GetToken()))
 
+	f.pushScope()
 	for _, s := range statement.Statements {
 		stmt := s
 		c.processStatement(&stmt, f)
 	}
+	f.popScope()
 
 	jumpToEndLabelName := f.newLabel("if_end")
 	f.addEntry(*NewJumpEntry(nil, jumpToEndLabelName, *statement.GetToken()))
 	f.setNextLabel(&jumpLabelName)
 
 	if len(statement.ElseStatements) > 0 {
+		f.pushScope()
 		for _, s := range statement.ElseStatements {
 			stmt := s
 			c.processStatement(&stmt, f)
 		}
+		f.popScope()
 	}
 
 	f.setNextLabel(&jumpToEndLabelName)
@@ -432,10 +457,12 @@ func (c *Compiler) processWhileStatement(statement *parser.WhileStatement, f *Fu
 	f.addEntry(*NewJumpIfFalseEntry(nil, endLabel, tok))
 
 	c.loopStack = append(c.loopStack, loopContext{continueLabel: startLabel, breakLabel: endLabel})
+	f.pushScope()
 	for _, s := range statement.Statements {
 		stmt := s
 		c.processStatement(&stmt, f)
 	}
+	f.popScope()
 	c.loopStack = c.loopStack[:len(c.loopStack)-1]
 
 	f.addEntry(*NewJumpEntry(nil, startLabel, tok))
@@ -445,6 +472,8 @@ func (c *Compiler) processWhileStatement(statement *parser.WhileStatement, f *Fu
 
 func (c *Compiler) processForStatement(statement *parser.ForStatement, f *FunctionInfo) {
 	tok := *statement.GetToken()
+	f.pushScope()
+	defer f.popScope()
 	if statement.Init != nil {
 		initStmt := statement.Init
 		c.processStatement(&initStmt, f)
@@ -463,10 +492,12 @@ func (c *Compiler) processForStatement(statement *parser.ForStatement, f *Functi
 	}
 
 	c.loopStack = append(c.loopStack, loopContext{continueLabel: postLabel, breakLabel: endLabel})
+	f.pushScope()
 	for _, s := range statement.Statements {
 		stmt := s
 		c.processStatement(&stmt, f)
 	}
+	f.popScope()
 	c.loopStack = c.loopStack[:len(c.loopStack)-1]
 
 	f.setNextLabel(&postLabel)
@@ -501,15 +532,15 @@ func (c *Compiler) processContinueStatement(statement *parser.ContinueStatement,
 
 func (c *Compiler) processIdentifierExpression(expression *parser.IdentifierExpression, f *FunctionInfo) AssemblyEntry {
 	name := expression.Identifier.Value
-	if f.hasIdentifier(name) {
-		return *NewPushFromRegisterEntry(nil, f.getRegisterOf(name), *expression.GetToken())
+	if ref, ok := f.lookupIdentifier(name); ok {
+		return *NewPushFromRegisterEntry(nil, ref.register, *expression.GetToken())
 	}
 	if c.fields[name] {
 		idx := f.addString(name)
 		return *NewLoadFieldEntry(nil, idx, *expression.GetToken())
 	}
-	// Fallback for legacy undeclared identifier compatibility -> register 0 (or zero value)
-	return *NewPushFromRegisterEntry(nil, f.getRegisterOf(name), *expression.GetToken())
+	c.fail("undeclared identifier: %s", name)
+	return *NewPushNilEntry(nil, *expression.GetToken())
 }
 
 func (c *Compiler) processContextExpression(expression *parser.ContextExpression, f *FunctionInfo) AssemblyEntry {
@@ -527,37 +558,39 @@ func (c *Compiler) processVariableDeclarationStatement(statement *parser.Variabl
 			return
 		}
 	}
-	f.addIdentifier(statement.GetVariableName(), typ)
 	tok := *statement.GetToken()
+	var rhs []AssemblyEntry
 	if val := statement.GetValue(); val != nil {
-		f.addEntries(c.processExpression(val, f))
-		f.addEntry(*NewPopToRegisterEntry(nil, f.getRegisterOf(statement.GetVariableName()), tok))
+		// Compile RHS before binding the new local variable so shadowing (var x = x + 1) reads outer/field x.
+		rhs = c.processExpression(val, f)
 	} else {
 		// Initialize register to zero value so reading it never crashes on nil interface
 		switch typ {
 		case IntType:
-			f.addEntry(*NewPushNumberEntry(nil, 0, tok))
+			rhs = []AssemblyEntry{*NewPushNumberEntry(nil, 0, tok)}
 		case StringType:
 			idx := f.addString("")
-			f.addEntry(*NewPushStringEntry(nil, idx, tok))
+			rhs = []AssemblyEntry{*NewPushStringEntry(nil, idx, tok)}
 		case BoolType:
-			f.addEntry(*NewPushBoolEntry(nil, false, tok))
+			rhs = []AssemblyEntry{*NewPushBoolEntry(nil, false, tok)}
 		case ArrayType:
-			f.addEntry(*NewMakeArrayEntry(nil, 0, tok))
+			rhs = []AssemblyEntry{*NewMakeArrayEntry(nil, 0, tok)}
 		case MapType:
-			f.addEntry(*NewMakeMapEntry(nil, 0, tok))
+			rhs = []AssemblyEntry{*NewMakeMapEntry(nil, 0, tok)}
 		default:
-			f.addEntry(*NewPushNilEntry(nil, tok))
+			rhs = []AssemblyEntry{*NewPushNilEntry(nil, tok)}
 		}
-		f.addEntry(*NewPopToRegisterEntry(nil, f.getRegisterOf(statement.GetVariableName()), tok))
 	}
+	f.addIdentifier(statement.GetVariableName(), typ)
+	f.addEntries(rhs)
+	f.addEntry(*NewPopToRegisterEntry(nil, f.getRegisterOf(statement.GetVariableName()), tok))
 }
 
 func (c *Compiler) processVariableAssignmentStatement(statement *parser.VariableAssignmentStatement, f *FunctionInfo) {
 	name := statement.GetVariableName()
 	f.addEntries(c.processExpression(statement.GetExpression(), f))
-	if f.hasIdentifier(name) {
-		f.addEntry(*NewPopToRegisterEntry(nil, f.getRegisterOf(name), *statement.GetToken()))
+	if ref, ok := f.lookupIdentifier(name); ok {
+		f.addEntry(*NewPopToRegisterEntry(nil, ref.register, *statement.GetToken()))
 		return
 	}
 	if c.fields[name] {
@@ -565,9 +598,7 @@ func (c *Compiler) processVariableAssignmentStatement(statement *parser.Variable
 		f.addEntry(*NewStoreFieldEntry(nil, idx, *statement.GetToken()))
 		return
 	}
-	// Fallback: allocate local register if not declared
-	f.addIdentifier(name, AnyType)
-	f.addEntry(*NewPopToRegisterEntry(nil, f.getRegisterOf(name), *statement.GetToken()))
+	c.fail("assignment to undeclared identifier: %s", name)
 }
 
 func (c *Compiler) processIndexAssignmentStatement(statement *parser.IndexAssignmentStatement, f *FunctionInfo) {
@@ -578,13 +609,24 @@ func (c *Compiler) processIndexAssignmentStatement(statement *parser.IndexAssign
 }
 
 func (c *Compiler) processVariableCreateAndAssignStatement(statement *parser.VariableCreateAndAssignStatement, f *FunctionInfo) {
+	// Compile RHS before binding the new local variable so shadowing (x := x + 1) reads outer/field x.
+	rhs := c.processExpression(statement.GetExpression(), f)
 	f.addIdentifier(statement.GetVariableName(), AnyType)
-	f.addEntries(c.processExpression(statement.GetExpression(), f))
+	f.addEntries(rhs)
 	f.addEntry(*NewPopToRegisterEntry(nil, f.getRegisterOf(statement.GetVariableName()), *statement.GetToken()))
 }
 
 func (c *Compiler) processReturnStatement(statement *parser.ReturnStatement, functionInfo *FunctionInfo) {
-	if val := statement.GetValue(); val != nil {
+	val := statement.GetValue()
+	if val != nil && len(functionInfo.returns) == 0 {
+		c.fail("unexpected return value in void function %q", functionInfo.name)
+		return
+	}
+	if val == nil && len(functionInfo.returns) > 0 {
+		c.fail("missing return value in function %q", functionInfo.name)
+		return
+	}
+	if val != nil {
 		functionInfo.addEntries(c.processExpression(val, functionInfo))
 	}
 	functionInfo.addEntry(*NewReturnEntry(nil, *statement.GetToken()))

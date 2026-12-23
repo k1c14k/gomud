@@ -117,7 +117,7 @@ func valToAdjectives(v vm.Value) []pl.Adjective {
 		return nil
 	}
 	var res []pl.Adjective
-	// Accept either [["rdzawy", "rdzawi"], ["metny", "metni"]] or [["rdzawy", "metny"], ["rdzawi", "metni"]]
+	// Expects pairs [[mascSg, mascPl], ...] (e.g. [["rdzawy", "rdzawi"], ["metny", "metni"]]).
 	for _, el := range arr.Elements {
 		pair := valToStringSlice(el)
 		if len(pair) >= 2 {
@@ -248,12 +248,16 @@ func (w *World) newWorldVMObject() *vm.Object {
 	})
 	// AddStartingLocation(id, name, desc, roomPath, currency, amount)
 	cls.RegisterInternalMethod("AddStartingLocation", 6, 0, func(args []vm.Value) []vm.Value {
+		rawCur := strings.TrimSpace(valToString(args[4]))
+		if rawCur != "" {
+			rawCur = activeCurrencies(w).NormalizeSystemID(rawCur)
+		}
 		loc := StartingLocationSpec{
 			ID:            strings.TrimSpace(valToString(args[0])),
 			Name:          valToString(args[1]),
 			Description:   valToString(args[2]),
 			RoomPath:      strings.TrimSuffix(valToString(args[3]), ".gms"),
-			StartCurrency: strings.ToLower(strings.TrimSpace(valToString(args[4]))),
+			StartCurrency: rawCur,
 			StartAmount:   valToInt(args[5]),
 		}
 		w.Config.StartingLocations = append(w.Config.StartingLocations, loc)
@@ -385,6 +389,14 @@ func (w *World) newWorldVMObject() *vm.Object {
 		td := valToStringSlice(args[1])
 		for i := 0; i < 5 && i < len(td); i++ {
 			w.Config.Magic.TensionDescs[i] = td[i]
+		}
+		return nil
+	})
+	// SetMagicDescsFemale(manaDescsFemale6)
+	cls.RegisterInternalMethod("SetMagicDescsFemale", 1, 0, func(args []vm.Value) []vm.Value {
+		md := valToStringSlice(args[0])
+		for i := 0; i < 6 && i < len(md); i++ {
+			w.Config.Magic.ManaDescsFemale[i] = md[i]
 		}
 		return nil
 	})
@@ -882,7 +894,7 @@ func (w *World) newRoomVMObject(r *Room) *vm.Object {
 		r.Vault = &VaultConfig{
 			VaultID:  strings.ToLower(strings.TrimSpace(valToString(args[0]))),
 			Title:    valToString(args[1]),
-			Currency: valToString(args[2]),
+			Currency: activeCurrencies(w).NormalizeSystemID(valToString(args[2])),
 			FeeUnits: fee,
 		}
 		return nil
@@ -1059,7 +1071,7 @@ func (w *World) newItemVMObject(it *Item) *vm.Object {
 	cls.RegisterInternalMethod("AddObject", 1, 0, func(args []vm.Value) []vm.Value {
 		if childObj, ok := vm.UnwrapObject(args[0]); ok && childObj != nil {
 			if child, ok := childObj.GetNative().(*Item); ok && child != nil {
-				it.AddItem(child)
+				it.AddItem(child, activeCurrencies(w))
 			}
 		}
 		return nil
@@ -1535,6 +1547,27 @@ func (w *World) newTransportVMObject(tr *Transport) *vm.Object {
 	})
 	cls.RegisterInternalMethod("SetArriveMsg", 1, 0, func(args []vm.Value) []vm.Value {
 		tr.ArriveMsg = valToString(args[0])
+		return nil
+	})
+	cls.RegisterInternalMethod("SetDepartMsgs", 2, 0, func(args []vm.Value) []vm.Value {
+		tr.DepartRoomMsg = valToString(args[0])
+		tr.DepartCabinMsg = valToString(args[1])
+		return nil
+	})
+	cls.RegisterInternalMethod("SetPassByMsg", 1, 0, func(args []vm.Value) []vm.Value {
+		tr.PassByMsg = valToString(args[0])
+		return nil
+	})
+	cls.RegisterInternalMethod("SetTravelAmbientMsg", 1, 0, func(args []vm.Value) []vm.Value {
+		tr.TravelAmbientMsg = valToString(args[0])
+		return nil
+	})
+	cls.RegisterInternalMethod("SetStopCabinMsg", 1, 0, func(args []vm.Value) []vm.Value {
+		tr.StopCabinMsg = valToString(args[0])
+		return nil
+	})
+	cls.RegisterInternalMethod("SetWindowFallbackMsg", 1, 0, func(args []vm.Value) []vm.Value {
+		tr.WindowFallbackMsg = valToString(args[0])
 		return nil
 	})
 	cls.RegisterInternalMethod("SetFare", 1, 0, func(args []vm.Value) []vm.Value {

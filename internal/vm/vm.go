@@ -3,6 +3,7 @@ package vm
 import (
 	"fmt"
 	"sync"
+	"sync/atomic"
 
 	"github.com/sirupsen/logrus"
 )
@@ -52,8 +53,9 @@ func (c *MethodCallCommand) Handle(vm *VirtualMachine) {
 }
 
 func (c *StopCommand) Handle(vm *VirtualMachine) {
-	close(vm.commandChannel)
-	logrus.Info("VM stopped")
+	vm.stopOnce.Do(func() {
+		close(vm.stopCh)
+	})
 }
 
 type VirtualMachine struct {
@@ -62,6 +64,8 @@ type VirtualMachine struct {
 	classes        map[string]Class
 	startOnce      sync.Once
 	stopOnce       sync.Once
+	started        atomic.Bool
+	stopCh         chan struct{}
 	done           chan struct{}
 }
 
@@ -74,6 +78,7 @@ func NewVirtualMachine() *VirtualMachine {
 	return &VirtualMachine{
 		commandChannel: make(chan Command, 256),
 		classes:        make(map[string]Class),
+		stopCh:         make(chan struct{}),
 		done:           make(chan struct{}),
 	}
 }
@@ -88,43 +93,88 @@ func GetVirtualMachine() *VirtualMachine {
 }
 
 func (vm *VirtualMachine) Run() {
+	vm.started.Store(true)
 	logrus.Info("VM started")
-	defer close(vm.done)
-	for command := range vm.commandChannel {
-		command.Handle(vm)
+	defer func() {
+		logrus.Info("VM stopped")
+		close(vm.done)
+	}()
+	for {
+		select {
+		case <-vm.stopCh:
+			return
+		case command := <-vm.commandChannel:
+			if command != nil {
+				command.Handle(vm)
+			}
+		}
 	}
 }
 
 func (vm *VirtualMachine) StartOnce() {
 	vm.startOnce.Do(func() {
+		vm.started.Store(true)
 		go vm.Run()
 	})
 }
 
 func (vm *VirtualMachine) Stop() {
 	vm.stopOnce.Do(func() {
-		vm.commandChannel <- &StopCommand{}
+		close(vm.stopCh)
 	})
-	<-vm.done
+	if vm.started.Load() {
+		<-vm.done
+	}
 }
 
 // Submit enqueues a callback on the single-threaded VM event loop.
-func (vm *VirtualMachine) Submit(fn func(*VirtualMachine)) {
+// Returns false if the VM has been stopped.
+func (vm *VirtualMachine) Submit(fn func(*VirtualMachine)) bool {
 	select {
+	case <-vm.stopCh:
+		return false
 	case <-vm.done:
-		return
+		return false
 	default:
 	}
-	vm.commandChannel <- &FuncCommand{Fn: fn}
+	select {
+	case <-vm.stopCh:
+		return false
+	case <-vm.done:
+		return false
+	case vm.commandChannel <- &FuncCommand{Fn: fn}:
+		return true
+	}
 }
 
 // SubmitSync runs fn on the VM goroutine and waits for its completion.
 func (vm *VirtualMachine) SubmitSync(fn func(*VirtualMachine) error) error {
 	ch := make(chan error, 1)
-	vm.Submit(func(m *VirtualMachine) {
+	ok := vm.Submit(func(m *VirtualMachine) {
+		defer func() {
+			if r := recover(); r != nil {
+				if entry, ok := r.(*logrus.Entry); ok {
+					r = entry.Message
+				}
+				ch <- fmt.Errorf("VM func command panic: %v", r)
+			}
+		}()
 		ch <- fn(m)
 	})
-	return <-ch
+	if !ok {
+		return fmt.Errorf("VM is stopped")
+	}
+	select {
+	case err := <-ch:
+		return err
+	case <-vm.done:
+		select {
+		case err := <-ch:
+			return err
+		default:
+			return fmt.Errorf("VM stopped before task completed")
+		}
+	}
 }
 
 func (vm *VirtualMachine) getClass(name string) (Class, error) {
@@ -221,7 +271,7 @@ func (vm *VirtualMachine) Call(object *Object, method string, arguments []Value,
 		}
 	}
 
-	if err := ef.callWithArgs(calleeObjectValue, methodValue, len(arguments), false); err != nil {
+	if err := ef.callWithArgs(calleeObjectValue, methodValue, len(arguments), false, false); err != nil {
 		return nil, err
 	}
 

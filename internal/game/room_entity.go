@@ -174,6 +174,9 @@ func (r *Room) RemovePlayer(p *Player) {
 	for i, existing := range r.Players {
 		if existing == p {
 			r.Players = append(r.Players[:i], r.Players[i+1:]...)
+			if p.Room == r {
+				p.Room = nil
+			}
 			return
 		}
 	}

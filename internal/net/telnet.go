@@ -26,19 +26,21 @@ const (
 )
 
 type Telnet struct {
-	conn_command  chan ConnectionCommand
-	conn_read     chan ConnectionRead
-	state         TelnetState
-	buffer        []byte
-	commandBuffer []byte
-	subNegBuffer  []byte
-	line_handler  chan string
-	line_sender   chan string
-	gmcpIn        chan game.GMCPMessage
-	gmcpOut       chan game.GMCPMessage
-	gmcpEnabled   atomic.Bool
-	done          chan struct{}
-	closeOnce     sync.Once
+	conn_command   chan ConnectionCommand
+	conn_read      chan ConnectionRead
+	state          TelnetState
+	buffer         []byte
+	commandBuffer  []byte
+	subNegBuffer   []byte
+	subNegOverflow bool
+	line_handler   chan string
+	line_sender    chan string
+	gmcpIn         chan game.GMCPMessage
+	gmcpOut        chan game.GMCPMessage
+	gmcpEnabled    atomic.Bool
+	onClose        func()
+	done           chan struct{}
+	closeOnce      sync.Once
 }
 
 type TelnetCommandByte byte
@@ -81,12 +83,19 @@ func NewTelnetWithGMCP(conn_command chan ConnectionCommand, conn_read chan Conne
 	}
 }
 
+func (t *Telnet) SetOnClose(fn func()) {
+	t.onClose = fn
+}
+
 func (t *Telnet) shutdown() {
 	t.closeOnce.Do(func() {
 		close(t.done)
 		select {
 		case t.conn_command <- ConnectionCommand{command: CloseConnection}:
 		default:
+		}
+		if t.onClose != nil {
+			t.onClose()
 		}
 	})
 }
@@ -103,11 +112,7 @@ func (t *Telnet) sendCommand(cmd ConnectionCommand) {
 }
 
 func (t *Telnet) HandleConnection() {
-	go t.handleAsyncRead()
-	go t.handleLines()
-	if t.gmcpOut != nil {
-		go t.handleGMCPOut()
-	}
+	// Queue initial negotiation BEFORE starting outbound line/GMCP pumps so WILL bytes precede banner.
 	t.sendCommand(ConnectionCommand{
 		command: SendData,
 		data: []byte{
@@ -115,6 +120,11 @@ func (t *Telnet) HandleConnection() {
 			byte(InterpretAsCommand), byte(Will), byte(GMCP),
 		},
 	})
+	go t.handleAsyncRead()
+	go t.handleLines()
+	if t.gmcpOut != nil {
+		go t.handleGMCPOut()
+	}
 }
 
 func (t *Telnet) handleAsyncRead() {
@@ -162,6 +172,7 @@ func (t *Telnet) handleAsyncRead() {
 						t.state = SubNegotiationState
 						t.commandBuffer = append(t.commandBuffer, b)
 						t.subNegBuffer = t.subNegBuffer[:0]
+						t.subNegOverflow = false
 					case byte(NoOperation):
 						t.state = SendDataState
 					case byte(InterpretAsCommand):
@@ -183,22 +194,29 @@ func (t *Telnet) handleAsyncRead() {
 						t.state = SubNegotiationIACState
 					} else if len(t.subNegBuffer) < maxGMCPBytes {
 						t.subNegBuffer = append(t.subNegBuffer, b)
+					} else {
+						t.subNegOverflow = true
 					}
 				case SubNegotiationIACState:
 					switch b {
 					case byte(SubNegotiationEnd):
 						t.state = SendDataState
-						t.handleSubNegotiation(t.subNegBuffer)
+						if !t.subNegOverflow {
+							t.handleSubNegotiation(t.subNegBuffer)
+						}
 						t.subNegBuffer = t.subNegBuffer[:0]
+						t.subNegOverflow = false
 					case byte(InterpretAsCommand):
 						// Escaped 0xFF inside subnegotiation payload
 						if len(t.subNegBuffer) < maxGMCPBytes {
 							t.subNegBuffer = append(t.subNegBuffer, byte(InterpretAsCommand))
+						} else {
+							t.subNegOverflow = true
 						}
 						t.state = SubNegotiationState
 					default:
-						t.state = SendDataState
-						t.subNegBuffer = t.subNegBuffer[:0]
+						// RFC 855: stay inside subnegotiation until IAC SE
+						t.state = SubNegotiationState
 					}
 				}
 			}
@@ -252,11 +270,12 @@ func (t *Telnet) deliverGMCPIn(msg game.GMCPMessage) {
 
 func (t *Telnet) processOption(commandByte TelnetCommandByte, optionByte TelnetOptionByte) {
 	switch commandByte {
-	case Will, Do:
+	case Do:
 		switch optionByte {
 		case MCCP2:
+			// Atomically send IAC SB MCCP2 IAC SE and start zlib compression in a single command.
 			t.sendCommand(ConnectionCommand{
-				command: SendData,
+				command: StartCompression,
 				data: []byte{
 					byte(InterpretAsCommand),
 					byte(SubNegotiation),
@@ -265,20 +284,17 @@ func (t *Telnet) processOption(commandByte TelnetCommandByte, optionByte TelnetO
 					byte(SubNegotiationEnd),
 				},
 			})
-			t.sendCommand(ConnectionCommand{command: StartCompression})
 		case GMCP:
-			if commandByte == Do {
-				t.gmcpEnabled.Store(true)
-				t.deliverGMCPIn(game.GMCPMessage{Package: "__enable__"})
-			}
+			t.gmcpEnabled.Store(true)
+			t.deliverGMCPIn(game.GMCPMessage{Control: game.GMCPControlEnable})
 		}
-	case Wont, Dont:
+	case Dont:
 		switch optionByte {
 		case MCCP2:
 			t.sendCommand(ConnectionCommand{command: StopCompression})
 		case GMCP:
 			t.gmcpEnabled.Store(false)
-			t.deliverGMCPIn(game.GMCPMessage{Package: "__disable__"})
+			t.deliverGMCPIn(game.GMCPMessage{Control: game.GMCPControlDisable})
 		}
 	}
 }
@@ -341,7 +357,7 @@ func formatTelnetOutput(line string) []byte {
 		normalized += "\r\n"
 	}
 	raw := []byte(normalized)
-	if !bytes.ContainsRune(raw, rune(InterpretAsCommand)) && !bytes.Contains(raw, []byte{0xFF}) {
+	if bytes.IndexByte(raw, byte(InterpretAsCommand)) < 0 {
 		return raw
 	}
 	var out bytes.Buffer
