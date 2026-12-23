@@ -14,12 +14,19 @@ type ServerConfig struct {
 }
 
 type MudlibConfig struct {
-	MudlibPath string `yaml:"mudlib_path"`
+	MudlibPath           string `yaml:"mudlib_path"`
+	StartingRoom         string `yaml:"starting_room"`
+	ResetIntervalSeconds int    `yaml:"reset_interval_seconds"`
+}
+
+type DataConfig struct {
+	DataPath string `yaml:"data_path"`
 }
 
 type Config struct {
 	ServerConfig ServerConfig `yaml:"server_config"`
 	MudlibConfig MudlibConfig `yaml:"mudlib_config"`
+	DataConfig   DataConfig   `yaml:"data_config"`
 }
 
 var defaultConfig = Config{
@@ -28,19 +35,24 @@ var defaultConfig = Config{
 		Port: 2323,
 	},
 	MudlibConfig: MudlibConfig{
-		MudlibPath: "mudlib/",
+		MudlibPath:           "mudlib/",
+		StartingRoom:         "",
+		ResetIntervalSeconds: 900,
+	},
+	DataConfig: DataConfig{
+		DataPath: "data/",
 	},
 }
 
 func loadConfigFromYamlString(yamlString string) *Config {
-	config := defaultConfig
+	cfg := defaultConfig
 
-	err := yaml.Unmarshal([]byte(yamlString), &config)
+	err := yaml.Unmarshal([]byte(yamlString), &cfg)
 	if err != nil {
 		logrus.Debug("Error unmarshalling yaml:", err)
 	}
 
-	return &config
+	return &cfg
 }
 
 var (
@@ -58,22 +70,22 @@ func SetConfigPath(path string) {
 
 func loadConfig() *Config {
 	if configPath == nil {
-		config := defaultConfig
-		applyOverrides(&config)
-		return &config
+		cfg := defaultConfig
+		applyOverrides(&cfg)
+		return &cfg
 	}
 
 	b, err := os.ReadFile(*configPath)
 	if err != nil {
 		logrus.Debug("Error reading config file:", err)
-		config := defaultConfig
-		applyOverrides(&config)
-		return &config
+		cfg := defaultConfig
+		applyOverrides(&cfg)
+		return &cfg
 	}
 
-	config := loadConfigFromYamlString(string(b))
-	applyOverrides(config)
-	return config
+	cfg := loadConfigFromYamlString(string(b))
+	applyOverrides(cfg)
+	return cfg
 }
 
 func GetConfig() Config {
@@ -90,6 +102,7 @@ var (
 	HostOverride   *string
 	PortOverride   *int
 	MudlibOverride *string
+	DataOverride   *string
 )
 
 func SetOverrides(host *string, port *int, mudlib *string) {
@@ -98,6 +111,13 @@ func SetOverrides(host *string, port *int, mudlib *string) {
 	HostOverride = host
 	PortOverride = port
 	MudlibOverride = mudlib
+	config = nil
+}
+
+func SetDataOverride(data *string) {
+	configMu.Lock()
+	defer configMu.Unlock()
+	DataOverride = data
 	config = nil
 }
 
@@ -110,5 +130,8 @@ func applyOverrides(cfg *Config) {
 	}
 	if MudlibOverride != nil && *MudlibOverride != "" {
 		cfg.MudlibConfig.MudlibPath = *MudlibOverride
+	}
+	if DataOverride != nil && *DataOverride != "" {
+		cfg.DataConfig.DataPath = *DataOverride
 	}
 }

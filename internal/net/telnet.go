@@ -1,6 +1,14 @@
 package net
 
-import "github.com/sirupsen/logrus"
+import (
+	"bytes"
+	"goMud/internal/game"
+	"strings"
+	"sync"
+	"sync/atomic"
+
+	"github.com/sirupsen/logrus"
+)
 
 type TelnetState int
 
@@ -9,6 +17,12 @@ const (
 	ProcessCommandState
 	ProcessOptionState
 	SubNegotiationState
+	SubNegotiationIACState
+)
+
+const (
+	maxLineBytes = 8192
+	maxGMCPBytes = 65536
 )
 
 type Telnet struct {
@@ -17,8 +31,14 @@ type Telnet struct {
 	state         TelnetState
 	buffer        []byte
 	commandBuffer []byte
+	subNegBuffer  []byte
 	line_handler  chan string
 	line_sender   chan string
+	gmcpIn        chan game.GMCPMessage
+	gmcpOut       chan game.GMCPMessage
+	gmcpEnabled   atomic.Bool
+	done          chan struct{}
+	closeOnce     sync.Once
 }
 
 type TelnetCommandByte byte
@@ -38,54 +58,100 @@ type TelnetOptionByte byte
 
 const (
 	MCCP2 TelnetOptionByte = 86
+	GMCP  TelnetOptionByte = 201
 )
 
 func NewTelnet(conn_command chan ConnectionCommand, conn_read chan ConnectionRead, line_handler chan string, line_sender chan string) *Telnet {
+	return NewTelnetWithGMCP(conn_command, conn_read, line_handler, line_sender, nil, nil)
+}
+
+func NewTelnetWithGMCP(conn_command chan ConnectionCommand, conn_read chan ConnectionRead, line_handler chan string, line_sender chan string, gmcpIn chan game.GMCPMessage, gmcpOut chan game.GMCPMessage) *Telnet {
 	return &Telnet{
 		conn_command:  conn_command,
 		conn_read:     conn_read,
 		state:         SendDataState,
-		buffer:        make([]byte, 0),
-		commandBuffer: make([]byte, 0),
+		buffer:        make([]byte, 0, 128),
+		commandBuffer: make([]byte, 0, 8),
+		subNegBuffer:  make([]byte, 0, 256),
 		line_handler:  line_handler,
 		line_sender:   line_sender,
+		gmcpIn:        gmcpIn,
+		gmcpOut:       gmcpOut,
+		done:          make(chan struct{}),
 	}
 }
 
-func (t Telnet) HandleConnection() {
+func (t *Telnet) shutdown() {
+	t.closeOnce.Do(func() {
+		close(t.done)
+		select {
+		case t.conn_command <- ConnectionCommand{command: CloseConnection}:
+		default:
+		}
+	})
+}
+
+func (t *Telnet) sendCommand(cmd ConnectionCommand) {
+	select {
+	case <-t.done:
+		return
+	case t.conn_command <- cmd:
+	default:
+		// Drop if outbound queue is saturated to prevent stalling VM/handlers.
+		logrus.Warn("Dropping outbound telnet command: send queue full")
+	}
+}
+
+func (t *Telnet) HandleConnection() {
 	go t.handleAsyncRead()
 	go t.handleLines()
-	t.conn_command <- ConnectionCommand{
+	if t.gmcpOut != nil {
+		go t.handleGMCPOut()
+	}
+	t.sendCommand(ConnectionCommand{
 		command: SendData,
 		data: []byte{
-			byte(InterpretAsCommand),
-			byte(Will),
-			byte(MCCP2),
+			byte(InterpretAsCommand), byte(Will), byte(MCCP2),
+			byte(InterpretAsCommand), byte(Will), byte(GMCP),
 		},
-	}
+	})
 }
 
-func (t Telnet) handleAsyncRead() {
+func (t *Telnet) handleAsyncRead() {
+	defer func() {
+		t.shutdown()
+		if t.line_handler != nil {
+			close(t.line_handler)
+		}
+		if t.gmcpIn != nil {
+			close(t.gmcpIn)
+		}
+	}()
+
 	for {
 		select {
-		case read := <-t.conn_read:
+		case <-t.done:
+			return
+		case read, ok := <-t.conn_read:
+			if !ok {
+				return
+			}
 			for _, b := range read.data {
 				switch t.state {
 				case SendDataState:
 					switch b {
 					case byte(InterpretAsCommand):
 						t.state = ProcessCommandState
-						t.commandBuffer = make([]byte, 1)
-						t.commandBuffer[0] = b
+						t.commandBuffer = []byte{b}
 					case 0, 13:
 						// ignore null and carriage return
 					case 10:
-						// convert buffer to string and handle in handleLine method and clear buffer
 						t.handleLine(string(t.buffer))
-						t.buffer = make([]byte, 0)
+						t.buffer = t.buffer[:0]
 					default:
-						// add byte to buffer
-						t.buffer = append(t.buffer, b)
+						if len(t.buffer) < maxLineBytes {
+							t.buffer = append(t.buffer, b)
+						}
 					}
 				case ProcessCommandState:
 					switch b {
@@ -95,40 +161,101 @@ func (t Telnet) handleAsyncRead() {
 					case byte(SubNegotiation):
 						t.state = SubNegotiationState
 						t.commandBuffer = append(t.commandBuffer, b)
+						t.subNegBuffer = t.subNegBuffer[:0]
 					case byte(NoOperation):
 						t.state = SendDataState
 					case byte(InterpretAsCommand):
 						t.state = SendDataState
-						t.buffer = append(t.buffer, b)
+						if len(t.buffer) < maxLineBytes {
+							t.buffer = append(t.buffer, b)
+						}
 					default:
 						t.state = SendDataState
 					}
 				case ProcessOptionState:
 					t.state = SendDataState
 					t.commandBuffer = append(t.commandBuffer, b)
-					t.processOption(TelnetCommandByte(t.commandBuffer[1]), TelnetOptionByte(t.commandBuffer[2]))
+					if len(t.commandBuffer) >= 3 {
+						t.processOption(TelnetCommandByte(t.commandBuffer[1]), TelnetOptionByte(t.commandBuffer[2]))
+					}
 				case SubNegotiationState:
-					// pass
+					if b == byte(InterpretAsCommand) {
+						t.state = SubNegotiationIACState
+					} else if len(t.subNegBuffer) < maxGMCPBytes {
+						t.subNegBuffer = append(t.subNegBuffer, b)
+					}
+				case SubNegotiationIACState:
+					switch b {
+					case byte(SubNegotiationEnd):
+						t.state = SendDataState
+						t.handleSubNegotiation(t.subNegBuffer)
+						t.subNegBuffer = t.subNegBuffer[:0]
+					case byte(InterpretAsCommand):
+						// Escaped 0xFF inside subnegotiation payload
+						if len(t.subNegBuffer) < maxGMCPBytes {
+							t.subNegBuffer = append(t.subNegBuffer, byte(InterpretAsCommand))
+						}
+						t.state = SubNegotiationState
+					default:
+						t.state = SendDataState
+						t.subNegBuffer = t.subNegBuffer[:0]
+					}
 				}
 			}
 		}
 	}
 }
 
-func (t Telnet) handleLine(s string) {
-	if t.line_handler != nil {
-		t.line_handler <- s
-	} else {
+func (t *Telnet) handleLine(s string) {
+	if t.line_handler == nil {
 		logrus.Debug("No line handler set for telnet, line sent:", s)
+		return
+	}
+	select {
+	case t.line_handler <- s:
+	case <-t.done:
 	}
 }
 
-func (t Telnet) processOption(commandByte TelnetCommandByte, optionByte TelnetOptionByte) {
+func (t *Telnet) handleSubNegotiation(payload []byte) {
+	if len(payload) < 1 || TelnetOptionByte(payload[0]) != GMCP {
+		return
+	}
+	raw := strings.TrimSpace(string(payload[1:]))
+	if raw == "" {
+		return
+	}
+	pkg := raw
+	var data []byte
+	if idx := strings.IndexByte(raw, ' '); idx != -1 {
+		pkg = strings.TrimSpace(raw[:idx])
+		rest := strings.TrimSpace(raw[idx+1:])
+		if rest != "" {
+			data = []byte(rest)
+		}
+	}
+	t.gmcpEnabled.Store(true)
+	t.deliverGMCPIn(game.GMCPMessage{Package: pkg, Data: data})
+}
+
+func (t *Telnet) deliverGMCPIn(msg game.GMCPMessage) {
+	if t.gmcpIn == nil {
+		return
+	}
+	select {
+	case t.gmcpIn <- msg:
+	case <-t.done:
+	default:
+		logrus.Warn("Dropping inbound GMCP message: queue full")
+	}
+}
+
+func (t *Telnet) processOption(commandByte TelnetCommandByte, optionByte TelnetOptionByte) {
 	switch commandByte {
 	case Will, Do:
 		switch optionByte {
 		case MCCP2:
-			t.conn_command <- ConnectionCommand{
+			t.sendCommand(ConnectionCommand{
 				command: SendData,
 				data: []byte{
 					byte(InterpretAsCommand),
@@ -137,27 +264,115 @@ func (t Telnet) processOption(commandByte TelnetCommandByte, optionByte TelnetOp
 					byte(InterpretAsCommand),
 					byte(SubNegotiationEnd),
 				},
+			})
+			t.sendCommand(ConnectionCommand{command: StartCompression})
+		case GMCP:
+			if commandByte == Do {
+				t.gmcpEnabled.Store(true)
+				t.deliverGMCPIn(game.GMCPMessage{Package: "__enable__"})
 			}
-			t.conn_command <- ConnectionCommand{command: StartCompression}
 		}
 	case Wont, Dont:
 		switch optionByte {
 		case MCCP2:
-			t.conn_command <- ConnectionCommand{command: StopCompression}
+			t.sendCommand(ConnectionCommand{command: StopCompression})
+		case GMCP:
+			t.gmcpEnabled.Store(false)
+			t.deliverGMCPIn(game.GMCPMessage{Package: "__disable__"})
 		}
 	}
 }
 
-func (t Telnet) SendLine(line string) {
-	t.conn_command <- ConnectionCommand{
+func formatGMCPFrame(pkg string, data []byte) []byte {
+	var out bytes.Buffer
+	out.Grow(len(pkg) + len(data) + 6)
+	out.WriteByte(byte(InterpretAsCommand))
+	out.WriteByte(byte(SubNegotiation))
+	out.WriteByte(byte(GMCP))
+	for i := 0; i < len(pkg); i++ {
+		b := pkg[i]
+		out.WriteByte(b)
+		if b == byte(InterpretAsCommand) {
+			out.WriteByte(byte(InterpretAsCommand))
+		}
+	}
+	if len(data) > 0 {
+		out.WriteByte(' ')
+		for _, b := range data {
+			out.WriteByte(b)
+			if b == byte(InterpretAsCommand) {
+				out.WriteByte(byte(InterpretAsCommand))
+			}
+		}
+	}
+	out.WriteByte(byte(InterpretAsCommand))
+	out.WriteByte(byte(SubNegotiationEnd))
+	return out.Bytes()
+}
+
+func (t *Telnet) SendGMCP(msg game.GMCPMessage) {
+	if !t.gmcpEnabled.Load() || msg.Package == "" {
+		return
+	}
+	t.sendCommand(ConnectionCommand{
 		command: SendData,
-		data:    []byte(line + "\n"),
+		data:    formatGMCPFrame(msg.Package, msg.Data),
+	})
+}
+
+func (t *Telnet) handleGMCPOut() {
+	for {
+		select {
+		case <-t.done:
+			return
+		case msg, ok := <-t.gmcpOut:
+			if !ok {
+				return
+			}
+			t.SendGMCP(msg)
+		}
 	}
 }
 
-func (t Telnet) handleLines() {
+func formatTelnetOutput(line string) []byte {
+	normalized := strings.ReplaceAll(line, "\r\n", "\n")
+	normalized = strings.ReplaceAll(normalized, "\n", "\r\n")
+	if !strings.HasSuffix(normalized, "\r\n") {
+		normalized += "\r\n"
+	}
+	raw := []byte(normalized)
+	if !bytes.ContainsRune(raw, rune(InterpretAsCommand)) && !bytes.Contains(raw, []byte{0xFF}) {
+		return raw
+	}
+	var out bytes.Buffer
+	out.Grow(len(raw) + 4)
+	for _, b := range raw {
+		out.WriteByte(b)
+		if b == byte(InterpretAsCommand) {
+			out.WriteByte(byte(InterpretAsCommand))
+		}
+	}
+	return out.Bytes()
+}
+
+func (t *Telnet) SendLine(line string) {
+	t.sendCommand(ConnectionCommand{
+		command: SendData,
+		data:    formatTelnetOutput(line),
+	})
+}
+
+func (t *Telnet) handleLines() {
+	defer t.shutdown()
 	for {
-		line := <-t.line_sender
-		t.SendLine(line)
+		select {
+		case <-t.done:
+			return
+		case line, ok := <-t.line_sender:
+			if !ok {
+				return
+			}
+			t.SendLine(line)
+		}
 	}
 }
