@@ -25,6 +25,8 @@
 
 # Allow mudlib and documentation files
 !doc/
+!docs/**
 !*.gms
 !config/
 !/flowdef.yaml
+!/GEMINI.md

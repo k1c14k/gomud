@@ -1,4 +1,9 @@
 server_config:
-  address: 0.0.0.0:2323
+  host: "0.0.0.0"
+  port: 2323
 mudlib_config:
-  mudlib_path: mudlib/
+  mudlib_path: "mudlib/"
+  starting_room: ""
+  reset_interval_seconds: 900
+data_config:
+  data_path: "data/"

@@ -14,6 +14,8 @@ type Lexer struct {
 	input  string
 	start  int
 	pos    int
+	line   int
+	col    int
 	tokens chan Token
 	state  State
 	peeked []*Token
@@ -23,17 +25,11 @@ type Lexer struct {
 func NewLexer(input string) *Lexer {
 	return &Lexer{
 		input:  input,
+		line:   1,
+		col:    1,
 		tokens: make(chan Token, 2),
 		state:  defaultState,
 	}
-}
-
-func (l *Lexer) run() {
-	state := defaultState
-	for state != nil {
-		state = state(l)
-	}
-	close(l.tokens)
 }
 
 func (l *Lexer) nextToken() *Token {
@@ -43,7 +39,7 @@ func (l *Lexer) nextToken() *Token {
 			return &t
 		default:
 			if l.state == nil {
-				return &Token{EofToken, ""}
+				return &Token{Typ: EofToken, rawValue: "", Line: l.line, Col: l.col}
 			}
 			l.state = l.state(l)
 		}
@@ -79,282 +75,333 @@ func (l *Lexer) Peek() *Token {
 
 var (
 	keywords = map[string]TokenType{
-		"import": ImportToken,
-		"func":   FuncToken,
-		"if":     IfToken,
-		"else":   ElseToken,
-		"var":    VarToken,
-		"return": ReturnToken,
+		"import":   ImportToken,
+		"func":     FuncToken,
+		"if":       IfToken,
+		"else":     ElseToken,
+		"for":      ForToken,
+		"while":    WhileToken,
+		"break":    BreakToken,
+		"continue": ContinueToken,
+		"var":      VarToken,
+		"return":   ReturnToken,
+		"true":     TrueToken,
+		"false":    FalseToken,
+		"nil":      NilToken,
 	}
 
 	contextNames = map[string]TokenType{
-		"player": ContextToken,
-		"room":   ContextToken,
-		"item":   ContextToken,
+		"player":    ContextToken,
+		"room":      ContextToken,
+		"item":      ContextToken,
+		"npc":       ContextToken,
+		"world":     ContextToken,
+		"self":      ContextToken,
+		"transport": ContextToken,
 	}
 
-	parenthesis = map[string]TokenType{
-		"(": OpenParenToken,
-		")": CloseParenToken,
-		"{": OpenBraceToken,
-		"}": CloseBraceToken,
+	typesMap = map[string]bool{
+		"int":    true,
+		"string": true,
+		"bool":   true,
+		"any":    true,
+		"array":  true,
+		"map":    true,
+		"object": true,
 	}
-
-	operator = map[string]TokenType{
-		"+":  AddToken,
-		"-":  SubtractToken,
-		"*":  MultiplyToken,
-		"/":  DivideToken,
-		"%":  ModuloToken,
-		".":  MethodCallToken,
-		"==": EqualToken,
-		"=":  AssignToken,
-		":=": CreateAndAssignToken,
-	}
-
-	types = []string{"int", "string"}
 )
 
-const validIdentifier = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789"
-
-func isParenthesis(r rune) bool {
-	switch r {
-	case '(', ')', '{', '}':
-		return true
-	}
-	return false
+func isIdentStart(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_'
 }
 
-func (l *Lexer) isParenthesis() bool {
-	if l.pos >= len(l.input) {
-		return false
-	}
-	return isParenthesis(rune(l.input[l.pos]))
+func isIdentPart(b byte) bool {
+	return isIdentStart(b) || (b >= '0' && b <= '9')
 }
 
-func isOperator(r rune) bool {
-	switch r {
-	case '+', '-', '*', '/', '%', '.', '=', ':':
-		return true
-	}
-	return false
+func isDigit(b byte) bool {
+	return b >= '0' && b <= '9'
 }
 
-func (l *Lexer) isOperator() bool {
-	if l.pos >= len(l.input) {
-		return false
-	}
-	return isOperator(rune(l.input[l.pos]))
-}
-
-func (l *Lexer) hasPrefix(m map[string]TokenType) bool {
-	for k := range m {
-		if strings.HasPrefix(l.input[l.pos:], k+" ") {
-			return true
+func (l *Lexer) advance(n int) {
+	for i := 0; i < n && l.pos < len(l.input); i++ {
+		if l.input[l.pos] == '\n' {
+			l.line++
+			l.col = 1
+		} else {
+			l.col++
 		}
-	}
-	return false
-}
-
-func (l *Lexer) isType() bool {
-	for _, t := range types {
-		if strings.HasPrefix(l.input[l.pos:], t) {
-			if l.pos+len(t) < len(l.input) {
-				nextChar := rune(l.input[l.pos+len(t)])
-				if strings.ContainsRune(validIdentifier, nextChar) {
-					continue
-				}
-			}
-			return true
-		}
-	}
-	return false
-}
-
-func (l *Lexer) isNumeric() bool {
-	if l.pos >= len(l.input) {
-		return false
-	}
-	return l.input[l.pos] >= '0' && l.input[l.pos] <= '9'
-}
-
-func (l *Lexer) invalidToken() {
-	var context string
-	if l.pos+20 > len(l.input) {
-		context = l.input[l.pos:]
-	} else {
-		context = l.input[l.pos : l.pos+20]
-	}
-	l.tokens <- Token{InvalidToken, "Invalid token near " + context}
-}
-
-func defaultState(l *Lexer) State {
-whitespaces:
-	for {
-		if l.pos >= len(l.input) {
-			l.tokens <- Token{EofToken, ""}
-			return nil
-		}
-		switch l.input[l.pos] {
-		case ' ', '\t', '\n', '\r':
-			l.pos++
-			l.start++
-		default:
-			break whitespaces
-		}
-	}
-
-	switch {
-	case l.hasPrefix(keywords):
-		return keywordState
-	case l.isParenthesis():
-		return parenthesisState
-	case l.isOperator():
-		return operatorState
-	case l.input[l.pos] == '"':
 		l.pos++
-		l.start++
-		return stringState
-	case l.isType():
-		return typeState
-	case l.isNumeric():
-		return numberState
-	default:
-		return identifierState
 	}
 }
 
 func (l *Lexer) emit(typ TokenType, val string, advance int) {
-	l.tokens <- Token{typ, val}
-	l.pos += advance
+	line, col := l.line, l.col
+	l.advance(advance)
 	l.start = l.pos
+	l.tokens <- Token{Typ: typ, rawValue: val, Line: line, Col: col}
+}
+
+func (l *Lexer) invalidToken(msg string) {
+	if msg == "" {
+		context := l.input[l.pos:]
+		if len(context) > 20 {
+			context = context[:20]
+		}
+		msg = "Invalid token near " + context
+	}
+	l.tokens <- Token{Typ: InvalidToken, rawValue: msg, Line: l.line, Col: l.col}
+}
+
+func defaultState(l *Lexer) State {
+	for {
+		if l.pos >= len(l.input) {
+			l.tokens <- Token{Typ: EofToken, rawValue: "", Line: l.line, Col: l.col}
+			return nil
+		}
+
+		ch := l.input[l.pos]
+		// Whitespace
+		if ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r' {
+			l.advance(1)
+			l.start = l.pos
+			continue
+		}
+
+		// Line comment //
+		if ch == '/' && l.pos+1 < len(l.input) && l.input[l.pos+1] == '/' {
+			for l.pos < len(l.input) && l.input[l.pos] != '\n' {
+				l.advance(1)
+			}
+			l.start = l.pos
+			continue
+		}
+
+		// Block comment /* ... */
+		if ch == '/' && l.pos+1 < len(l.input) && l.input[l.pos+1] == '*' {
+			l.advance(2)
+			closed := false
+			for l.pos+1 < len(l.input) {
+				if l.input[l.pos] == '*' && l.input[l.pos+1] == '/' {
+					l.advance(2)
+					closed = true
+					break
+				}
+				l.advance(1)
+			}
+			if !closed {
+				l.invalidToken("Unterminated block comment")
+				return nil
+			}
+			l.start = l.pos
+			continue
+		}
+
+		break
+	}
+
+	ch := l.input[l.pos]
+	switch {
+	case ch == '"':
+		l.advance(1)
+		l.start = l.pos
+		return stringState
+	case isDigit(ch):
+		return numberState
+	case isIdentStart(ch):
+		return identifierState
+	case ch == '(' || ch == ')' || ch == '{' || ch == '}' || ch == '[' || ch == ']' || ch == ',' || ch == ';':
+		return punctuationState
+	default:
+		return operatorState
+	}
 }
 
 func numberState(l *Lexer) State {
-	for {
-		if l.pos >= len(l.input) || !l.isNumeric() {
-			val := l.input[l.start:l.pos]
-			l.tokens <- Token{NumericToken, val}
-			l.start = l.pos
-			return defaultState
-		}
-		l.pos++
+	line, col := l.line, l.col
+	start := l.pos
+	for l.pos < len(l.input) && isDigit(l.input[l.pos]) {
+		l.advance(1)
 	}
-}
-
-func keywordState(l *Lexer) State {
-	for k, v := range keywords {
-		if strings.HasPrefix(l.input[l.pos:], k+" ") {
-			l.emit(v, k, len(k)+1)
-			return defaultState
-		}
-	}
-	l.invalidToken()
-	return nil
-}
-
-func identifierState(l *Lexer) State {
-loop:
-	for {
-		if l.pos >= len(l.input) {
-			break loop
-		}
-
-		char := rune(l.input[l.pos])
-		if isParenthesis(char) || isOperator(char) {
-			break loop
-		}
-
-		switch char {
-		case ' ', '\t', '\n', '\r':
-			break loop
-		default:
-			l.pos++
-			continue loop
-		}
-	}
-
-	val := l.input[l.start:l.pos]
-	if tok, ok := contextNames[val]; ok {
-		l.tokens <- Token{tok, val}
-	} else {
-		l.tokens <- Token{IdentifierToken, val}
-	}
+	val := l.input[start:l.pos]
 	l.start = l.pos
+	l.tokens <- Token{Typ: NumericToken, rawValue: val, Line: line, Col: col}
 	return defaultState
 }
 
-func parenthesisState(l *Lexer) State {
-	for k, v := range parenthesis {
-		if strings.HasPrefix(l.input[l.pos:], k) {
-			l.emit(v, k, len(k))
-			return defaultState
-		}
+func identifierState(l *Lexer) State {
+	line, col := l.line, l.col
+	start := l.pos
+	for l.pos < len(l.input) && isIdentPart(l.input[l.pos]) {
+		l.advance(1)
 	}
-	l.invalidToken()
-	return nil
+	val := l.input[start:l.pos]
+	l.start = l.pos
+
+	if kw, ok := keywords[val]; ok {
+		l.tokens <- Token{Typ: kw, rawValue: val, Line: line, Col: col}
+		return defaultState
+	}
+	if typesMap[val] {
+		l.tokens <- Token{Typ: TypeToken, rawValue: val, Line: line, Col: col}
+		return defaultState
+	}
+	if ctx, ok := contextNames[val]; ok {
+		l.tokens <- Token{Typ: ctx, rawValue: val, Line: line, Col: col}
+		return defaultState
+	}
+	l.tokens <- Token{Typ: IdentifierToken, rawValue: val, Line: line, Col: col}
+	return defaultState
+}
+
+func punctuationState(l *Lexer) State {
+	switch l.input[l.pos] {
+	case '(':
+		l.emit(OpenParenToken, "(", 1)
+	case ')':
+		l.emit(CloseParenToken, ")", 1)
+	case '{':
+		l.emit(OpenBraceToken, "{", 1)
+	case '}':
+		l.emit(CloseBraceToken, "}", 1)
+	case '[':
+		l.emit(OpenBracketToken, "[", 1)
+	case ']':
+		l.emit(CloseBracketToken, "]", 1)
+	case ',':
+		l.emit(CommaToken, ",", 1)
+	case ';':
+		l.emit(SemicolonToken, ";", 1)
+	default:
+		l.invalidToken("")
+		return nil
+	}
+	return defaultState
 }
 
 func stringState(l *Lexer) State {
+	line, col := l.line, l.col
+	start := l.pos
 	escaped := false
 	for {
 		if l.pos >= len(l.input) {
-			l.tokens <- Token{InvalidToken, "Unterminated string literal"}
+			l.tokens <- Token{Typ: InvalidToken, rawValue: "Unterminated string literal", Line: line, Col: col}
 			return nil
 		}
-		switch l.input[l.pos] {
+		ch := l.input[l.pos]
+		switch ch {
 		case '"':
 			if !escaped {
-				val := l.input[l.start:l.pos]
-				l.emit(StringToken, val, 1) // Advance past closing quote
+				val := l.input[start:l.pos]
+				l.advance(1) // advance past closing quote
+				l.start = l.pos
+				l.tokens <- Token{Typ: StringToken, rawValue: val, Line: line, Col: col}
 				return defaultState
 			}
-			l.pos++
+			l.advance(1)
 			escaped = false
 		case '\\':
-			l.pos++
+			l.advance(1)
 			escaped = !escaped
 		case '\r', '\n':
-			l.invalidToken()
+			l.invalidToken("")
 			return nil
 		default:
-			l.pos++
+			l.advance(1)
 			escaped = false
 		}
 	}
 }
 
 func operatorState(l *Lexer) State {
-	switch l.input[l.pos] {
+	ch := l.input[l.pos]
+	next := byte(0)
+	if l.pos+1 < len(l.input) {
+		next = l.input[l.pos+1]
+	}
+
+	switch ch {
 	case '=':
-		if l.pos+1 < len(l.input) && l.input[l.pos+1] == '=' {
+		if next == '=' {
 			l.emit(EqualToken, "==", 2)
 			return defaultState
 		}
 		l.emit(AssignToken, "=", 1)
 		return defaultState
+	case '!':
+		if next == '=' {
+			l.emit(NotEqualToken, "!=", 2)
+			return defaultState
+		}
+		l.emit(NotToken, "!", 1)
+		return defaultState
+	case '<':
+		if next == '=' {
+			l.emit(LessEqualToken, "<=", 2)
+			return defaultState
+		}
+		l.emit(LessToken, "<", 1)
+		return defaultState
+	case '>':
+		if next == '=' {
+			l.emit(GreaterEqualToken, ">=", 2)
+			return defaultState
+		}
+		l.emit(GreaterToken, ">", 1)
+		return defaultState
+	case '&':
+		if next == '&' {
+			l.emit(AndToken, "&&", 2)
+			return defaultState
+		}
+		l.emit(BitAndToken, "&", 1)
+		return defaultState
+	case '|':
+		if next == '|' {
+			l.emit(OrToken, "||", 2)
+			return defaultState
+		}
+		l.emit(BitOrToken, "|", 1)
+		return defaultState
 	case ':':
-		if l.pos+1 < len(l.input) && l.input[l.pos+1] == '=' {
+		if next == '=' {
 			l.emit(CreateAndAssignToken, ":=", 2)
 			return defaultState
 		}
-	case '.', '+', '-', '*', '/', '%':
-		char := l.input[l.pos : l.pos+1]
-		l.emit(operator[char], char, 1)
+		l.emit(ColonToken, ":", 1)
+		return defaultState
+	case '+':
+		if next == '=' {
+			l.emit(PlusAssignToken, "+=", 2)
+			return defaultState
+		}
+		l.emit(AddToken, "+", 1)
+		return defaultState
+	case '-':
+		if next == '=' {
+			l.emit(MinusAssignToken, "-=", 2)
+			return defaultState
+		}
+		l.emit(SubtractToken, "-", 1)
+		return defaultState
+	case '*':
+		l.emit(MultiplyToken, "*", 1)
+		return defaultState
+	case '/':
+		l.emit(DivideToken, "/", 1)
+		return defaultState
+	case '%':
+		l.emit(ModuloToken, "%", 1)
+		return defaultState
+	case '.':
+		l.emit(MethodCallToken, ".", 1)
 		return defaultState
 	}
 
-	l.invalidToken()
-	return nil
-}
-
-func typeState(l *Lexer) State {
-	for _, t := range types {
-		if strings.HasPrefix(l.input[l.pos:], t) {
-			l.emit(TypeToken, t, len(t))
-			return defaultState
-		}
+	// Keep compatibility with unrecognized non-ASCII or symbol tokens
+	if strings.ContainsRune("", rune(ch)) {
+		return defaultState
 	}
-	l.invalidToken()
+	l.invalidToken("")
 	return nil
 }
