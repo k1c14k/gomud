@@ -1,0 +1,247 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE MudletPackage>
+<MudletPackage version="1.001">
+	<TriggerPackage />
+	<TimerPackage />
+	<AliasPackage>
+		<Alias isActive="yes" isFolder="no">
+			<name>gomud map sync</name>
+			<script>sendGMCP("Room.Info")</script>
+			<command></command>
+			<packageName>gomud-mapper</packageName>
+			<regex>^gomud map sync$</regex>
+		</Alias>
+	</AliasPackage>
+	<ActionPackage />
+	<ScriptPackage>
+		<Script isActive="yes" isFolder="no">
+			<name>GoMud GMCP Mapper</name>
+			<packageName>gomud-mapper</packageName>
+			<script><![CDATA[gomud_mapper = gomud_mapper or {}
+gomud_mapper.knownExits = gomud_mapper.knownExits or {}
+gomud_mapper.envConfigured = gomud_mapper.envConfigured or false
+
+local DIR_OFFSETS = {
+  n  = {  0,  1,  0 },
+  s  = {  0, -1,  0 },
+  e  = {  1,  0,  0 },
+  w  = { -1,  0,  0 },
+  ne = {  1,  1,  0 },
+  nw = { -1,  1,  0 },
+  se = {  1, -1,  0 },
+  sw = { -1, -1,  0 },
+  u  = {  0,  0,  1 },
+  d  = {  0,  0, -1 },
+}
+
+local REVERSE_DIR = {
+  n = "s", s = "n", e = "w", w = "e",
+  ne = "sw", sw = "ne", nw = "se", se = "nw",
+  u = "d", d = "u",
+}
+
+local LONG_DIR = {
+  n = "north", s = "south", e = "east", w = "west",
+  ne = "northeast", nw = "northwest", se = "southeast", sw = "southwest",
+  u = "up", d = "down",
+}
+
+local ENV_COLORS = {
+  settlement = { 260, 185, 145,  90 },
+  interior   = { 261, 140, 115,  95 },
+  trail      = { 262, 195, 165, 105 },
+  wilderness = { 263,  85, 145,  75 },
+  outdoors   = { 264, 155, 175,  95 },
+  vehicle    = { 265, 180, 130,  65 },
+  dark       = { 266,  70,  70,  80 },
+  unknown    = { 267, 125, 125, 125 },
+}
+
+local DETAIL_CHARS = {
+  shop           = "$",
+  pub            = "K",
+  water          = "W",
+  node           = "*",
+  vault          = "V",
+  post           = "P",
+  trainer        = "T",
+  exchange       = "X",
+  transport_stop = "D",
+  forage         = "F",
+}
+
+local function ensureEnvs()
+  if gomud_mapper.envConfigured then return end
+  for _, spec in pairs(ENV_COLORS) do
+    setCustomEnvColor(spec[1], spec[2], spec[3], spec[4], 255)
+  end
+  gomud_mapper.envConfigured = true
+end
+
+local function isPosFree(areaId, x, y, z)
+  local rooms = getRoomsByPosition(areaId, x, y, z)
+  return not rooms or next(rooms) == nil
+end
+
+local function findFreeSpot(areaId, x, y, z, dx, dy, dz)
+  if isPosFree(areaId, x, y, z) then
+    return x, y, z
+  end
+  if dx ~= 0 or dy ~= 0 or dz ~= 0 then
+    for step = 1, 24 do
+      local nx, ny, nz = x + dx * step, y + dy * step, z + dz * step
+      if isPosFree(areaId, nx, ny, nz) then
+        return nx, ny, nz
+      end
+    end
+  end
+  for radius = 1, 20 do
+    for ox = -radius, radius do
+      for oy = -radius, radius do
+        if isPosFree(areaId, x + ox, y + oy, z) then
+          return x + ox, y + oy, z
+        end
+      end
+    end
+  end
+  return x, y, z
+end
+
+local function computeCoords(r, areaId)
+  -- 1. Relative to previous room if in the same area
+  local prev = gomud_mapper.lastRoom
+  if prev and roomExists(prev) and getRoomArea(prev) == areaId then
+    local px, py, pz = getRoomCoordinates(prev)
+    if gomud_mapper.lastExits then
+      for dir, target in pairs(gomud_mapper.lastExits) do
+        if target == r.num and DIR_OFFSETS[dir] then
+          local o = DIR_OFFSETS[dir]
+          return findFreeSpot(areaId, px + o[1], py + o[2], pz + o[3], o[1], o[2], o[3])
+        end
+      end
+    end
+    if type(r.exits) == "table" then
+      for dir, target in pairs(r.exits) do
+        if target == prev and REVERSE_DIR[dir] and DIR_OFFSETS[REVERSE_DIR[dir]] then
+          local o = DIR_OFFSETS[REVERSE_DIR[dir]]
+          return findFreeSpot(areaId, px + o[1], py + o[2], pz + o[3], o[1], o[2], o[3])
+        end
+      end
+    end
+  end
+
+  -- 2. Relative to any already-mapped neighbor in the same area
+  if type(r.exits) == "table" then
+    for dir, target in pairs(r.exits) do
+      if roomExists(target) and getRoomArea(target) == areaId and REVERSE_DIR[dir] and DIR_OFFSETS[REVERSE_DIR[dir]] then
+        local tx, ty, tz = getRoomCoordinates(target)
+        local o = DIR_OFFSETS[REVERSE_DIR[dir]]
+        return findFreeSpot(areaId, tx + o[1], ty + o[2], tz + o[3], o[1], o[2], o[3])
+      end
+    end
+  end
+
+  -- 3. New area origin
+  return findFreeSpot(areaId, 0, 0, 0, 1, 0, 0)
+end
+
+function gomud_mapper.onRoomInfo()
+  local r = gmcp and gmcp.Room and gmcp.Room.Info
+  if not r or r.dark or not r.num or r.num < 1 then return end
+
+  ensureEnvs()
+
+  local areaName = (r.area and r.area ~= "") and r.area or "Świat"
+  local areas = getAreaTable() or {}
+  local areaId = areas[areaName] or addAreaName(areaName)
+
+  if not roomExists(r.num) then
+    local x, y, z = computeCoords(r, areaId)
+    if not addRoom(r.num) then return end
+    setRoomArea(r.num, areaId)
+    setRoomCoordinates(r.num, x, y, z)
+  end
+
+  if r.name and r.name ~= "" then
+    setRoomName(r.num, r.name)
+  end
+  if r.id then setRoomUserData(r.num, "id", tostring(r.id)) end
+  if r.domain then setRoomUserData(r.num, "domain", tostring(r.domain)) end
+
+  local envSpec = r.environment and ENV_COLORS[r.environment]
+  if envSpec then
+    setRoomEnv(r.num, envSpec[1])
+  end
+
+  if type(r.details) == "table" and #r.details > 0 then
+    for _, tag in ipairs(r.details) do
+      if DETAIL_CHARS[tag] then
+        setRoomChar(r.num, DETAIL_CHARS[tag])
+        break
+      end
+    end
+  end
+
+  local exits = (type(r.exits) == "table") and r.exits or {}
+  gomud_mapper.knownExits[r.num] = exits
+
+  for dir, target in pairs(exits) do
+    if type(target) == "number" and target >= 1 then
+      if DIR_OFFSETS[dir] then
+        if roomExists(target) then
+          setExitStub(r.num, dir, false)
+          setExit(r.num, target, dir)
+          -- Connect reverse exit if target knows it leads back here or has no exit in that direction yet
+          local rev = REVERSE_DIR[dir]
+          if rev then
+            local tExits = gomud_mapper.knownExits[target]
+            local existing = getRoomExits(target) or {}
+            local revLong = LONG_DIR[rev] or rev
+            if (tExits and tExits[rev] == r.num) or not existing[revLong] then
+              setExitStub(target, rev, false)
+              setExit(target, r.num, rev)
+            end
+          end
+        else
+          setExitStub(r.num, dir, true)
+        end
+      elseif roomExists(target) then
+        addSpecialExit(r.num, target, dir)
+      end
+    end
+  end
+
+  gomud_mapper.lastRoom = r.num
+  gomud_mapper.lastExits = exits
+
+  centerview(r.num)
+  updateMap()
+end
+
+function gomud_mapper.onProtocolEnabled(_, protocol)
+  if protocol == "GMCP" then
+    sendGMCP('Core.Supports.Set ["Core 1", "Char 1", "Room 1", "Transport 1", "Comm 1", "World 1"]')
+  end
+end
+
+if gomud_mapper.roomHandler then killAnonymousEventHandler(gomud_mapper.roomHandler) end
+if gomud_mapper.protoHandler then killAnonymousEventHandler(gomud_mapper.protoHandler) end
+gomud_mapper.roomHandler = registerAnonymousEventHandler("gmcp.Room.Info", "gomud_mapper.onRoomInfo")
+gomud_mapper.protoHandler = registerAnonymousEventHandler("sysProtocolEnabled", "gomud_mapper.onProtocolEnabled")
+
+-- If already connected when package is installed, request Room.Info immediately
+if gmcp and gmcp.Room and gmcp.Room.Info then
+  gomud_mapper.onRoomInfo()
+elseif sendGMCP then
+  pcall(sendGMCP, 'Core.Supports.Set ["Core 1", "Char 1", "Room 1", "Transport 1", "Comm 1", "World 1"]')
+  pcall(sendGMCP, "Room.Info")
+end
+]]></script>
+			<eventHandlerList />
+		</Script>
+	</ScriptPackage>
+	<KeyPackage />
+	<VariablePackage>
+		<HiddenVariables />
+	</VariablePackage>
+</MudletPackage>

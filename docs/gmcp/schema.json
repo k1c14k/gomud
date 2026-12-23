@@ -1,0 +1,298 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://gomud.local/schemas/gmcp-v1.schema.json",
+  "title": "GoMud GMCP Protocol Schema (Mudlet-compatible v1)",
+  "description": "Formal JSON Schema for all GMCP (Telnet option 201) packages exchanged between GoMud and MUD clients such as Mudlet. Numeric internals (raw HP, EXP, stats, skills, fatigue, and coin counts above Intelligence quick-count threshold) are intentionally never exposed; discrete scale levels and Polish descriptive labels are emitted instead.",
+  "type": "object",
+  "properties": {
+    "Core.Hello": { "$ref": "#/$defs/CoreHello" },
+    "Core.Supports.Set": { "$ref": "#/$defs/CoreSupportsList" },
+    "Core.Supports.Add": { "$ref": "#/$defs/CoreSupportsList" },
+    "Core.Supports.Remove": { "$ref": "#/$defs/CoreSupportsList" },
+    "Char.Info": { "$ref": "#/$defs/CharInfo" },
+    "Char.Vitals": { "$ref": "#/$defs/CharVitals" },
+    "Char.Status": { "$ref": "#/$defs/CharStatus" },
+    "Char.Stats": { "$ref": "#/$defs/CharStats" },
+    "Char.Money": { "$ref": "#/$defs/CharMoney" },
+    "Room.Info": { "$ref": "#/$defs/RoomInfo" },
+    "Room.Entities": { "$ref": "#/$defs/RoomEntities" },
+    "Transport.Info": { "$ref": "#/$defs/TransportInfo" },
+    "Comm.Channel.Text": { "$ref": "#/$defs/CommChannelText" }
+  },
+  "$defs": {
+    "ScaleValue": {
+      "type": "object",
+      "description": "Discrete descriptive scale value suitable for Mudlet Geyser gauges without leaking raw game numbers.",
+      "required": ["level", "max", "desc"],
+      "additionalProperties": false,
+      "properties": {
+        "level": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Current discrete step on the scale (0..max)."
+        },
+        "max": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Maximum discrete step on the scale."
+        },
+        "desc": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Localized Polish descriptive label matching in-game text output."
+        }
+      }
+    },
+    "NamedScaleValue": {
+      "type": "object",
+      "required": ["name", "level", "max", "desc"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Localized Polish display name of the stat or skill (never an internal key)."
+        },
+        "level": { "type": "integer", "minimum": 0 },
+        "max": { "type": "integer", "minimum": 1 },
+        "desc": { "type": "string", "minLength": 1 }
+      }
+    },
+    "CoreHello": {
+      "type": "object",
+      "description": "Client -> Server handshake identifying the MUD client.",
+      "properties": {
+        "client": { "type": "string" },
+        "version": { "type": "string" }
+      }
+    },
+    "CoreSupportsList": {
+      "type": "array",
+      "description": "Client -> Server list of GMCP module subscriptions in 'Module Version' format (e.g. 'Char 1', 'Room 1').",
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "CharInfo": {
+      "type": "object",
+      "description": "Server -> Client static/domain character identity.",
+      "required": ["name", "gender", "domain"],
+      "additionalProperties": false,
+      "properties": {
+        "name": { "type": "string" },
+        "gender": { "type": "string", "enum": ["male", "female", "neuter"] },
+        "domain": { "type": "string", "description": "Current domain code (e.g. 'pz', 'wr', 'na')." }
+      }
+    },
+    "CharVitals": {
+      "type": "object",
+      "description": "Server -> Client deduplicated descriptive character vitals.",
+      "required": ["hp", "physical_fatigue", "mental_fatigue", "encumbrance", "hunger", "thirst", "intox", "sanity", "exp"],
+      "additionalProperties": false,
+      "properties": {
+        "hp": {
+          "allOf": [{ "$ref": "#/$defs/ScaleValue" }],
+          "description": "Health scale: 0 (ledwo żywy/a) .. 7 (w pełni sił)."
+        },
+        "physical_fatigue": {
+          "allOf": [{ "$ref": "#/$defs/ScaleValue" }],
+          "description": "Physical fatigue scale: 0 (wypoczęty/a) .. 5 (skrajnie wyczerpany/a)."
+        },
+        "mental_fatigue": {
+          "allOf": [{ "$ref": "#/$defs/ScaleValue" }],
+          "description": "Mental fatigue scale: 0 (w pełni skupiony/a) .. 5 (na skraju załamania)."
+        },
+        "encumbrance": {
+          "allOf": [{ "$ref": "#/$defs/ScaleValue" }],
+          "description": "Carry load scale: 0 (niemal nic nie dźwigasz) .. 5 (ledwo dźwigasz swój ekwipunek)."
+        },
+        "hunger": {
+          "allOf": [{ "$ref": "#/$defs/ScaleValue" }],
+          "description": "Hunger scale: 0 (wygłodniały/a) .. 3 (w pełni najedzony/a — cannot eat more)."
+        },
+        "thirst": {
+          "allOf": [{ "$ref": "#/$defs/ScaleValue" }],
+          "description": "Thirst scale: 0 (spragniony/a) .. 3 (w pełni napojony/a — cannot drink more)."
+        },
+        "intox": {
+          "allOf": [{ "$ref": "#/$defs/ScaleValue" }],
+          "description": "Intoxication scale: 0 (trzeźwy) .. 2 (mocno pijany)."
+        },
+        "sanity": {
+          "allOf": [{ "$ref": "#/$defs/ScaleValue" }],
+          "description": "Sanity scale: 0 (bliski/a obłędu) .. 4 (w pełni zrównoważony/a)."
+        },
+        "mana": {
+          "allOf": [{ "$ref": "#/$defs/ScaleValue" }],
+          "description": "Ether/Mana scale: 0 (wyczerpany/a z Eteru) .. 5 (przepełniony/a mocą Eteru)."
+        },
+        "paradox": {
+          "allOf": [{ "$ref": "#/$defs/ScaleValue" }],
+          "description": "Paradox scale: 0 (brak napięcia) .. 4 (na krawędzi pęknięcia Paradoksu!)."
+        },
+        "exp": {
+          "allOf": [{ "$ref": "#/$defs/ScaleValue" }],
+          "description": "Unspent training experience scale: 0 (brak) .. 5 (ogrom doświadczenia)."
+        }
+      }
+    },
+    "CharStatus": {
+      "type": "object",
+      "description": "Server -> Client live character activity flags.",
+      "required": ["in_combat", "combat_target", "resting", "counting", "in_vehicle", "mail_unread"],
+      "additionalProperties": false,
+      "properties": {
+        "in_combat": { "type": "boolean" },
+        "combat_target": { "type": "string" },
+        "resting": { "type": "boolean" },
+        "counting": { "type": "boolean" },
+        "in_vehicle": { "type": "boolean" },
+        "mail_unread": { "type": "boolean" }
+      }
+    },
+    "CharStats": {
+      "type": "object",
+      "description": "Server -> Client descriptive character attributes (0..8) and Polish-named skills (0..9).",
+      "required": ["stats", "skills"],
+      "additionalProperties": false,
+      "properties": {
+        "stats": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/NamedScaleValue" }
+        },
+        "skills": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/NamedScaleValue" }
+        }
+      }
+    },
+    "CharMoney": {
+      "type": "object",
+      "description": "Server -> Client Intelligence-aware descriptive representation of held physical coin stacks.",
+      "required": ["display", "coins"],
+      "additionalProperties": false,
+      "properties": {
+        "display": { "type": "string", "description": "Combined Polish description of held currencies." },
+        "coins": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["coin", "desc", "is_many"],
+            "additionalProperties": false,
+            "properties": {
+              "coin": { "type": "string", "description": "Mudlib-registered coin identifier." },
+              "desc": { "type": "string" },
+              "is_many": { "type": "boolean", "description": "True when stack exceeds character's Intelligence quick-count threshold." }
+            }
+          }
+        }
+      }
+    },
+    "RoomInfo": {
+      "type": "object",
+      "description": "Server -> Client room metadata compatible with Mudlet Generic Mapper.",
+      "required": ["num", "id", "name", "domain", "area", "environment", "dark", "exits"],
+      "additionalProperties": false,
+      "properties": {
+        "num": { "type": "integer", "minimum": 1, "maximum": 2147483647, "description": "Deterministic non-zero 31-bit FNV-1a hash of room id safe for Mudlet's signed int32 TRoomDB." },
+        "id": { "type": "string", "description": "Canonical room path (e.g. 'domain/region/area/room')." },
+        "name": { "type": "string", "description": "Room short title (without kilometer markers; 'Ciemność' when dark)." },
+        "domain": { "type": "string", "description": "Domain code extracted from room path." },
+        "area": { "type": "string", "description": "Human-readable area or biome name for Mudlet mapper areas." },
+        "environment": { "type": "string", "enum": ["settlement", "interior", "trail", "wilderness", "outdoors", "vehicle", "dark", "unknown"] },
+        "dark": { "type": "boolean" },
+        "exits": {
+          "type": "object",
+          "description": "Map of Mudlet direction keys ('n','s','e','w','ne','nw','se','sw','u','d' or custom exit) to destination room num.",
+          "additionalProperties": { "type": "integer", "minimum": 1, "maximum": 2147483647 }
+        },
+        "details": {
+          "type": "array",
+          "items": { "type": "string", "enum": ["shop", "pub", "water", "node", "post", "vault", "forage", "exchange", "trainer", "transport_stop"] }
+        }
+      }
+    },
+    "RoomEntities": {
+      "type": "object",
+      "description": "Server -> Client live list of other players, NPCs, and docked vehicles visible in the current room.",
+      "required": ["room_num", "players", "npcs", "transports"],
+      "additionalProperties": false,
+      "properties": {
+        "room_num": { "type": "integer", "minimum": 1, "maximum": 2147483647 },
+        "players": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name", "resting"],
+            "additionalProperties": false,
+            "properties": {
+              "name": { "type": "string" },
+              "resting": { "type": "boolean" }
+            }
+          }
+        },
+        "npcs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "name", "health", "in_combat"],
+            "additionalProperties": false,
+            "properties": {
+              "id": { "type": "string" },
+              "name": { "type": "string" },
+              "health": { "$ref": "#/$defs/ScaleValue" },
+              "in_combat": { "type": "boolean" }
+            }
+          }
+        },
+        "transports": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name", "docked", "next_stop"],
+            "additionalProperties": false,
+            "properties": {
+              "name": { "type": "string" },
+              "docked": { "type": "boolean" },
+              "next_stop": { "type": "string" }
+            }
+          }
+        }
+      }
+    },
+    "TransportInfo": {
+      "type": "object",
+      "description": "Server -> Client status of the scheduled vehicle the player is currently riding.",
+      "required": ["vehicle", "docked", "stop", "next_stop", "status_desc"],
+      "additionalProperties": false,
+      "properties": {
+        "vehicle": { "type": "string" },
+        "docked": { "type": "boolean" },
+        "stop": { "type": "string" },
+        "next_stop": { "type": "string" },
+        "status_desc": { "type": "string" }
+      }
+    },
+    "CommChannelText": {
+      "type": "object",
+      "description": "Server -> Client structured speech/communication event.",
+      "required": ["channel", "talker", "text"],
+      "additionalProperties": false,
+      "properties": {
+        "channel": { "type": "string", "enum": ["say", "party", "whisper", "shout"] },
+        "talker": { "type": "string" },
+        "text": { "type": "string" }
+      }
+    },
+    "WorldTime": {
+      "type": "object",
+      "description": "Server -> Client descriptive day/night phase and regional weather.",
+      "required": ["phase", "is_night", "weather", "weather_desc"],
+      "additionalProperties": false,
+      "properties": {
+        "phase": { "type": "string", "enum": ["świt", "poranek", "południe", "popołudnie", "zmierzch", "noc"] },
+        "is_night": { "type": "boolean" },
+        "weather": { "type": "string" },
+        "weather_desc": { "type": "string" }
+      }
+    }
+  }
+}
