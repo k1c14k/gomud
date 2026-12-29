@@ -158,7 +158,9 @@ func (w *World) cmdReload(p *Player, args string) {
 	} else {
 		p.Send(fmt.Sprintf("Doładowujesz ostatnie posiadane naboje do %s.", gun.Desc.ShortForm(pl.DOP, false)))
 	}
-	p.Room.BroadcastVisible(fmt.Sprintf("%s przeładowuje %s.", p.Desc.CapShort(pl.MIA), gun.Desc.ShortForm(pl.BIE, false)), p)
+	p.Room.BroadcastVisibleFor(func(viewer *Player) string {
+		return fmt.Sprintf("%s przeładowuje %s.", viewer.PlayerNameFor(p, pl.MIA, true), gun.Desc.ShortForm(pl.BIE, false))
+	}, p)
 }
 
 // --- Medkits / Bandages / Elixirs ---
@@ -202,7 +204,9 @@ func (w *World) cmdUseMedkit(p *Player, args string) {
 	consumed := it.MedUses <= 0
 	p.Send(fmt.Sprintf("Używasz %s i czujesz wyraźną ulgę (%s).", it.Desc.ShortForm(pl.DOP, false), p.HealthDesc()))
 	if p.Room != nil {
-		p.Room.BroadcastVisible(fmt.Sprintf("%s korzysta z %s, opatrując się w pośpiechu.", p.Desc.CapShort(pl.MIA), it.Desc.ShortForm(pl.DOP, false)), p)
+		p.Room.BroadcastVisibleFor(func(viewer *Player) string {
+			return fmt.Sprintf("%s korzysta z %s, opatrując się w pośpiechu.", viewer.PlayerNameFor(p, pl.MIA, true), it.Desc.ShortForm(pl.DOP, false))
+		}, p)
 	}
 	if consumed {
 		p.RemoveItem(it)
@@ -782,7 +786,7 @@ func (w *World) cmdParty(p *Player) {
 		if m.Room != nil {
 			loc = " — " + m.Room.Short
 		}
-		b.WriteString(fmt.Sprintf("  - %s (%s%s, %s)%s\n", m.Username, role, follow, m.HealthDesc(), loc))
+		b.WriteString(fmt.Sprintf("  - %s (%s%s, %s)%s\n", p.PlayerNameFor(m, pl.MIA, true), role, follow, m.HealthDesc(), loc))
 	}
 	p.Send(strings.TrimRight(b.String(), "\n"))
 }
@@ -793,8 +797,24 @@ func (w *World) cmdPartyInvite(p *Player, args string) {
 		p.Send("Kogo chcesz zaprosić do drużyny?")
 		return
 	}
-	target, ok := w.Players[strings.ToLower(targetName)]
-	if !ok || target == p {
+	var target *Player
+	if p.Room != nil {
+		others := make([]*Player, 0, len(p.Room.Players))
+		for _, plObj := range p.Room.Players {
+			if plObj != p {
+				others = append(others, plObj)
+			}
+		}
+		if found, ok := matchPlayerFor(p, others, targetName); ok {
+			target = found
+		}
+	}
+	if target == nil {
+		if cand, ok := w.Players[strings.ToLower(targetName)]; ok && cand != p && p.KnowsPlayer(cand) {
+			target = cand
+		}
+	}
+	if target == nil || target == p {
 		p.Send("Nie ma teraz takiego wędrowca w grze.")
 		return
 	}
@@ -803,12 +823,16 @@ func (w *World) cmdPartyInvite(p *Player, args string) {
 		return
 	}
 	if target.Party != nil {
-		p.Send(fmt.Sprintf("%s należy już do innej drużyny.", target.Username))
+		p.Send(fmt.Sprintf("%s należy już do innej drużyny.", p.PlayerNameFor(target, pl.MIA, true)))
 		return
 	}
 	target.PendingInvite = strings.ToLower(p.Username)
-	p.Send(fmt.Sprintf("Zapraszasz %s do swojej drużyny.", target.Username))
-	target.Send(fmt.Sprintf("%s zaprasza cię do drużyny! Wpisz 'dolacz %s', aby przyjąć zaproszenie.", p.Username, p.Username))
+	p.Send(fmt.Sprintf("Zapraszasz %s do swojej drużyny.", p.PlayerNameFor(target, pl.BIE, false)))
+	if target.KnowsPlayer(p) {
+		target.Send(fmt.Sprintf("%s zaprasza cię do drużyny! Wpisz 'dolacz %s', aby przyjąć zaproszenie.", p.Username, p.Username))
+	} else {
+		target.Send(fmt.Sprintf("%s zaprasza cię do drużyny! Wpisz 'dolacz', aby przyjąć zaproszenie.", target.PlayerNameFor(p, pl.MIA, true)))
+	}
 }
 
 func (w *World) cmdPartyJoin(p *Player, args string) {
@@ -816,16 +840,30 @@ func (w *World) cmdPartyJoin(p *Player, args string) {
 		p.Send("Należysz już do drużyny — najpierw ją opuść komendą 'opusc'.")
 		return
 	}
-	leaderKey := strings.ToLower(strings.TrimSpace(args))
+	rawArg := strings.TrimSpace(args)
+	leaderKey := strings.ToLower(rawArg)
 	if leaderKey == "" {
 		leaderKey = p.PendingInvite
 	}
-	if leaderKey == "" || p.PendingInvite != leaderKey {
+	if leaderKey == "" {
 		p.Send("Nie masz aktywnego zaproszenia od takiego lidera.")
 		return
 	}
-	leader, ok := w.Players[leaderKey]
-	if !ok || (leader.Party != nil && leader.Party.Leader != leader) {
+	leader, ok := w.Players[p.PendingInvite]
+	if !ok {
+		p.PendingInvite = ""
+		p.Send("To zaproszenie wygasło.")
+		return
+	}
+	if rawArg != "" && leaderKey != p.PendingInvite {
+		// Allow accepting by unknown physical description when leader is in the same room
+		matchedDesc := p.Room != nil && leader.Room == p.Room && leader.UnknownDesc != nil && leader.UnknownDesc.Matches(rawArg)
+		if !matchedDesc {
+			p.Send("Nie masz aktywnego zaproszenia od takiego lidera.")
+			return
+		}
+	}
+	if leader.Party != nil && leader.Party.Leader != leader {
 		p.PendingInvite = ""
 		p.Send("To zaproszenie wygasło.")
 		return
@@ -839,9 +877,9 @@ func (w *World) cmdPartyJoin(p *Player, args string) {
 	leader.Party.Members = append(leader.Party.Members, p)
 	for _, m := range leader.Party.Members {
 		if m == p {
-			m.Send(fmt.Sprintf("Dołączasz do drużyny %s (automatyczne podążanie włączone).", leader.Username))
+			m.Send(fmt.Sprintf("Dołączasz do drużyny (%s; automatyczne podążanie włączone).", p.PlayerNameFor(leader, pl.DOP, false)))
 		} else {
-			m.Send(fmt.Sprintf("%s dołącza do drużyny!", p.Username))
+			m.Send(fmt.Sprintf("%s dołącza do drużyny!", m.PlayerNameFor(p, pl.MIA, true)))
 		}
 	}
 }
@@ -866,7 +904,7 @@ func (w *World) cmdPartyLeave(p *Player) {
 		for _, m := range kept {
 			m.Party = nil
 			m.FollowLeader = false
-			m.Send(fmt.Sprintf("%s opuszcza drużynę — drużyna zostaje rozwiązana.", p.Username))
+			m.Send(fmt.Sprintf("%s opuszcza drużynę — drużyna zostaje rozwiązana.", m.PlayerNameFor(p, pl.MIA, true)))
 		}
 		return
 	}
@@ -875,7 +913,7 @@ func (w *World) cmdPartyLeave(p *Player) {
 		party.Leader.FollowLeader = false
 	}
 	for _, m := range kept {
-		m.Send(fmt.Sprintf("%s opuszcza drużynę (nowy lider: %s).", p.Username, party.Leader.Username))
+		m.Send(fmt.Sprintf("%s opuszcza drużynę (nowy lider: %s).", m.PlayerNameFor(p, pl.MIA, true), m.PlayerNameFor(party.Leader, pl.MIA, true)))
 	}
 }
 
@@ -886,7 +924,7 @@ func (w *World) cmdFollowToggle(p *Player) {
 	}
 	p.FollowLeader = !p.FollowLeader
 	if p.FollowLeader {
-		p.Send(fmt.Sprintf("Będziesz teraz automatycznie podążać za %s.", p.Party.Leader.Username))
+		p.Send(fmt.Sprintf("Będziesz teraz automatycznie podążać za %s.", p.PlayerNameFor(p.Party.Leader, pl.NAR, false)))
 	} else {
 		p.Send("Wyłączasz automatyczne podążanie za liderem drużyny.")
 	}
@@ -903,8 +941,9 @@ func (w *World) cmdPartyChat(p *Player, text string) {
 		return
 	}
 	for _, m := range p.Party.Members {
-		m.Send(fmt.Sprintf("[Drużyna] %s mówi: %s", p.Username, clean))
-		w.pushGMCPComm(m, "party", p.Username, clean)
+		senderLabel := m.PlayerNameFor(p, pl.MIA, true)
+		m.Send(fmt.Sprintf("[Drużyna] %s mówi: %s", senderLabel, clean))
+		w.pushGMCPComm(m, "party", senderLabel, clean)
 	}
 }
 
@@ -915,14 +954,41 @@ func (w *World) cmdWhisper(p *Player, args string) {
 		p.Send("Użycie: szepnij <gracz> <wiadomość>")
 		return
 	}
-	targetName := strings.ToLower(fields[0])
-	msg := SanitizeUserText(clean[len(fields[0]):], 400)
-	if msg == "" {
+	var target *Player
+	var msg string
+
+	// 1. Try matching an online player in the same room by longest prefix (supports multi-word physical descriptions)
+	if p.Room != nil {
+		others := make([]*Player, 0, len(p.Room.Players))
+		for _, plObj := range p.Room.Players {
+			if plObj != p {
+				others = append(others, plObj)
+			}
+		}
+		for split := len(fields) - 1; split >= 1; split-- {
+			candQuery := strings.Join(fields[:split], " ")
+			if found, ok := matchPlayerFor(p, others, candQuery); ok {
+				target = found
+				msg = SanitizeUserText(strings.Join(fields[split:], " "), 400)
+				break
+			}
+		}
+	}
+
+	// 2. Fallback: global known player by single-word username
+	if target == nil {
+		targetName := strings.ToLower(fields[0])
+		if cand, ok := w.Players[targetName]; ok && (cand == p || p.KnowsPlayer(cand)) {
+			target = cand
+			msg = SanitizeUserText(clean[len(fields[0]):], 400)
+		}
+	}
+
+	if msg == "" && target != nil {
 		p.Send("Użycie: szepnij <gracz> <wiadomość>")
 		return
 	}
-	target, ok := w.Players[targetName]
-	if !ok {
+	if target == nil {
 		p.Send("Nie ma teraz takiego gracza w grze.")
 		return
 	}
@@ -930,10 +996,10 @@ func (w *World) cmdWhisper(p *Player, args string) {
 		p.Send("Szepczesz coś cicho sam do siebie.")
 		return
 	}
-	p.Send(fmt.Sprintf("Szepczesz do %s: %s", target.Username, msg))
-	target.Send(fmt.Sprintf("%s szepcze do ciebie: %s", p.Username, msg))
+	p.Send(fmt.Sprintf("Szepczesz do %s: %s", p.PlayerNameFor(target, pl.DOP, false), msg))
+	target.Send(fmt.Sprintf("%s szepcze do ciebie: %s", target.PlayerNameFor(p, pl.MIA, true), msg))
 	w.pushGMCPComm(p, "whisper", p.Username, msg)
-	w.pushGMCPComm(target, "whisper", p.Username, msg)
+	w.pushGMCPComm(target, "whisper", target.PlayerNameFor(p, pl.MIA, true), msg)
 }
 
 func (w *World) cmdShout(p *Player, text string) {
@@ -946,11 +1012,13 @@ func (w *World) cmdShout(p *Player, text string) {
 		return
 	}
 	p.Send(fmt.Sprintf("Krzyczysz donośnie: %s", clean))
-	p.Room.Broadcast(fmt.Sprintf("%s krzyczy donośnie: %s", p.Desc.CapShort(pl.MIA), clean), p)
+	p.Room.BroadcastFor(func(viewer *Player) string {
+		return fmt.Sprintf("%s krzyczy donośnie: %s", viewer.PlayerNameFor(p, pl.MIA, true), clean)
+	}, p)
 	w.pushGMCPComm(p, "shout", p.Username, clean)
 	for _, other := range p.Room.Players {
 		if other != p {
-			w.pushGMCPComm(other, "shout", p.Username, clean)
+			w.pushGMCPComm(other, "shout", other.PlayerNameFor(p, pl.MIA, true), clean)
 		}
 	}
 	// Echo to directly adjacent loaded rooms
@@ -961,9 +1029,11 @@ func (w *World) cmdShout(p *Player, text string) {
 			continue
 		}
 		seen[adj] = true
-		adj.Broadcast(fmt.Sprintf("Z pobliska niesie się donośny okrzyk %s: %s", p.Desc.ShortForm(pl.DOP, false), clean))
+		adj.BroadcastFor(func(viewer *Player) string {
+			return fmt.Sprintf("Z pobliska niesie się donośny okrzyk %s: %s", viewer.PlayerNameFor(p, pl.DOP, false), clean)
+		})
 		for _, other := range adj.Players {
-			w.pushGMCPComm(other, "shout", p.Username, clean)
+			w.pushGMCPComm(other, "shout", other.PlayerNameFor(p, pl.MIA, true), clean)
 		}
 	}
 }

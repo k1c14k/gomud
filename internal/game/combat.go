@@ -279,6 +279,19 @@ func pickHitLoc(def *Living) (string, [3]int) {
 	return HitLocPolishBIE(loc), def.EffectiveAC(loc)
 }
 
+func livingNameForViewer(viewer *Player, liv *Living, c pl.Case, cap bool) string {
+	if liv == nil {
+		return ""
+	}
+	if liv.IsPlayer && liv.PlayerRef != nil {
+		return viewer.PlayerNameFor(liv.PlayerRef, c, cap)
+	}
+	if cap {
+		return liv.Desc.CapShort(c)
+	}
+	return liv.Desc.ShortForm(c, false)
+}
+
 func (w *World) executeCombatRound(atk, def *Living) {
 	room := atk.Room
 	if room == nil {
@@ -302,7 +315,9 @@ func (w *World) executeCombatRound(atk, def *Living) {
 			if atk.IsPlayer && atk.PlayerRef != nil {
 				atk.PlayerRef.Send(jamMsg)
 			}
-			room.BroadcastVisible(fmt.Sprintf("%s naciska spust, ale broń palna zacina się głucho.", atk.Desc.CapShort(pl.MIA)), atk.PlayerRef)
+			room.BroadcastVisibleFor(func(viewer *Player) string {
+				return fmt.Sprintf("%s naciska spust, ale broń palna zacina się głucho.", livingNameForViewer(viewer, atk, pl.MIA, true))
+			}, atk.PlayerRef)
 			return
 		}
 		if ca.firearm.AmmoLoaded <= 0 {
@@ -353,15 +368,17 @@ func (w *World) executeCombatRound(atk, def *Living) {
 	if atkRoll < defRoll {
 		// Miss / parry
 		if atk.IsPlayer {
-			atk.PlayerRef.Send(fmt.Sprintf("Chybiasz %s, atakując %s.", ca.weaponDesc, def.Desc.ShortForm(pl.BIE, false)))
+			atk.PlayerRef.Send(fmt.Sprintf("Chybiasz %s, atakując %s.", ca.weaponDesc, livingNameForViewer(atk.PlayerRef, def, pl.BIE, false)))
 		}
 		if def.IsPlayer {
-			def.PlayerRef.Send(fmt.Sprintf("%s atakuje cię %s, ale udaje ci się uniknąć ciosu.", atk.Desc.CapShort(pl.MIA), ca.weaponDesc))
+			def.PlayerRef.Send(fmt.Sprintf("%s atakuje cię %s, ale udaje ci się uniknąć ciosu.", livingNameForViewer(def.PlayerRef, atk, pl.MIA, true), ca.weaponDesc))
 		}
-		room.BroadcastVisible(
-			fmt.Sprintf("%s próbuje trafić %s %s, lecz chybia.", atk.Desc.CapShort(pl.MIA), def.Desc.ShortForm(pl.BIE, false), ca.weaponDesc),
-			atk.PlayerRef, def.PlayerRef,
-		)
+		room.BroadcastVisibleFor(func(viewer *Player) string {
+			return fmt.Sprintf("%s próbuje trafić %s %s, lecz chybia.",
+				livingNameForViewer(viewer, atk, pl.MIA, true),
+				livingNameForViewer(viewer, def, pl.BIE, false),
+				ca.weaponDesc)
+		}, atk.PlayerRef, def.PlayerRef)
 		return
 	}
 
@@ -404,20 +421,22 @@ func (w *World) executeCombatRound(atk, def *Living) {
 	}
 
 	if atk.IsPlayer {
-		atk.PlayerRef.Send(fmt.Sprintf("Trafiasz %s %s w %s, %s!", def.Desc.ShortForm(pl.BIE, false), ca.weaponDesc, locDesc, severity))
+		atk.PlayerRef.Send(fmt.Sprintf("Trafiasz %s %s w %s, %s!", livingNameForViewer(atk.PlayerRef, def, pl.BIE, false), ca.weaponDesc, locDesc, severity))
 	}
 	if def.IsPlayer {
-		def.PlayerRef.Send(fmt.Sprintf("%s trafia cię %s w %s, %s! Czujesz, że jesteś %s.", atk.Desc.CapShort(pl.MIA), ca.weaponDesc, locDesc, severity, def.HealthDesc()))
+		def.PlayerRef.Send(fmt.Sprintf("%s trafia cię %s w %s, %s! Czujesz, że jesteś %s.", livingNameForViewer(def.PlayerRef, atk, pl.MIA, true), ca.weaponDesc, locDesc, severity, def.HealthDesc()))
 		w.pushGMCPCharVitals(def.PlayerRef, false)
 	}
 	if atk.IsPlayer {
 		w.pushGMCPCharVitals(atk.PlayerRef, false)
 	}
 	w.pushGMCPRoomEntitiesToRoom(room)
-	room.BroadcastVisible(
-		fmt.Sprintf("%s trafia %s %s w %s.", atk.Desc.CapShort(pl.MIA), def.Desc.ShortForm(pl.BIE, false), ca.weaponDesc, locDesc),
-		atk.PlayerRef, def.PlayerRef,
-	)
+	room.BroadcastVisibleFor(func(viewer *Player) string {
+		return fmt.Sprintf("%s trafia %s %s w %s.",
+			livingNameForViewer(viewer, atk, pl.MIA, true),
+			livingNameForViewer(viewer, def, pl.BIE, false),
+			ca.weaponDesc, locDesc)
+	}, atk.PlayerRef, def.PlayerRef)
 
 	if def.HP <= 0 {
 		w.handleDeath(atk, def)
@@ -432,7 +451,9 @@ func (w *World) handleDeath(killer, victim *Living) {
 	if victim.IsPlayer {
 		p := victim.PlayerRef
 		if room != nil {
-			room.BroadcastVisible(fmt.Sprintf("%s pada bez przytomności na ziemię!", p.Desc.CapShort(pl.MIA)), p)
+			room.BroadcastVisibleFor(func(viewer *Player) string {
+				return fmt.Sprintf("%s pada bez przytomności na ziemię!", viewer.PlayerNameFor(p, pl.MIA, true))
+			}, p)
 		}
 		p.Send("Świat wiruje ci przed oczami i tracisz przytomność...")
 		respawnRoom := p.HomeRoom
@@ -570,7 +591,9 @@ func (w *World) cmdFlee(p *Player) {
 	p.Resting = false
 	p.AddFatigue(90, 70)
 	p.Send("Rzucasz się do panicznej ucieczki!")
-	p.Room.BroadcastVisible(fmt.Sprintf("%s rzuca się do ucieczki!", p.Desc.CapShort(pl.MIA)), p)
+	p.Room.BroadcastVisibleFor(func(viewer *Player) string {
+		return fmt.Sprintf("%s rzuca się do ucieczki!", viewer.PlayerNameFor(p, pl.MIA, true))
+	}, p)
 	_ = w.MovePlayer(p, ex.TargetRoom, ex.Direction, false)
 }
 

@@ -361,7 +361,9 @@ func (w *World) cmdTrain(p *Player, args string) {
 		p.Send(msg)
 	}
 
-	r.BroadcastVisible(fmt.Sprintf("%s odbywa wyczerpujące szkolenie pod okiem: %s.", p.Desc.CapShort(pl.MIA), tc.TrainerTitle), p)
+	r.BroadcastVisibleFor(func(viewer *Player) string {
+		return fmt.Sprintf("%s odbywa wyczerpujące szkolenie pod okiem: %s.", viewer.PlayerNameFor(p, pl.MIA, true), tc.TrainerTitle)
+	}, p)
 	w.pushGMCPCharStats(p, false)
 	w.pushGMCPCharVitals(p, false)
 	w.pushGMCPCharMoney(p, false)

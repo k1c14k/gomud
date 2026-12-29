@@ -15,6 +15,8 @@ const (
 	GMCPControlNone GMCPControl = iota
 	GMCPControlEnable
 	GMCPControlDisable
+	GMCPControlEchoOff
+	GMCPControlEchoOn
 )
 
 // GMCPMessage represents a single GMCP frame payload passed between internal/net and internal/game.
@@ -881,7 +883,7 @@ func (w *World) pushGMCPRoomEntities(p *Player, force bool) {
 				continue
 			}
 			payload.Players = append(payload.Players, gmcpRoomPlayer{
-				Name:    plObj.Username,
+				Name:    p.PlayerNameFor(plObj, pl.MIA, true),
 				Resting: plObj.Resting,
 			})
 		}
@@ -913,6 +915,13 @@ func (w *World) pushGMCPRoomEntities(p *Player, force bool) {
 		}
 	}
 	p.emitGMCP("Room.Entities", payload, !force)
+}
+
+func (w *World) pushGMCPRoomEntitiesToPlayer(p *Player, r *Room) {
+	if p == nil || r == nil || p.Room != r {
+		return
+	}
+	w.pushGMCPRoomEntities(p, false)
 }
 
 func (w *World) pushGMCPRoomEntitiesToRoom(r *Room) {

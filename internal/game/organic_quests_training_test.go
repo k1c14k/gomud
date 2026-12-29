@@ -145,7 +145,11 @@ func Init() {
 	p1.send("daj kamien straznikowi")
 	p1.waitFor("Tego mi nie trzeba")
 
-	// 3. Player-to-player give (coins)
+	// 3. Player-to-player give (coins) after introducing each other
+	p1.send("przedstaw sie")
+	p2.waitFor("przedstawia ci się jako Marek.")
+	p2.send("przedstaw sie")
+	p1.waitFor("przedstawia ci się jako Ania.")
 	p1.send("daj 10 monet ania")
 	p1.waitFor("Wręczasz dziesięć monet")
 	p2.waitFor("Marek wręcza ci dziesięć monet.")

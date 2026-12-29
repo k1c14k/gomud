@@ -245,7 +245,9 @@ func (w *World) cmdExchange(p *Player, args string) {
 
 	p.Send(fmt.Sprintf("Po krótkim targowaniu wymieniasz u %s %s na %s.",
 		title, fromCoin.FormatExact(qty, pl.BIE), FormatCoinAmounts(payout, pl.BIE)))
-	r.BroadcastVisible(fmt.Sprintf("%s dobija cichej wymiany walut.", p.Desc.CapShort(pl.MIA)), p)
+	r.BroadcastVisibleFor(func(viewer *Player) string {
+		return fmt.Sprintf("%s dobija cichej wymiany walut.", viewer.PlayerNameFor(p, pl.MIA, true))
+	}, p)
 	w.pushGMCPCharMoney(p, false)
 	w.pushGMCPCharVitals(p, false)
 }

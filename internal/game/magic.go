@@ -54,7 +54,9 @@ func (w *World) cmdMeditate(p *Player) {
 	}
 	w.pushGMCPCharStatus(p, false)
 	if p.Room != nil {
-		p.Room.BroadcastVisible(fmt.Sprintf("%s siada nieruchomo i pogrąża się w głębokiej medytacji.", p.Desc.CapShort(pl.MIA)), p)
+		p.Room.BroadcastVisibleFor(func(viewer *Player) string {
+			return fmt.Sprintf("%s siada nieruchomo i pogrąża się w głębokiej medytacji.", viewer.PlayerNameFor(p, pl.MIA, true))
+		}, p)
 		w.pushGMCPRoomEntitiesToRoom(p.Room)
 	}
 }
@@ -262,7 +264,9 @@ func (w *World) cmdCast(p *Player, args string) {
 			roomMsg = "Nad dłonią %s rozbłyska jasne, magiczne światło."
 		}
 		p.Send(selfMsg)
-		r.Broadcast(safeFmtString(roomMsg, p.Desc.ShortForm(pl.DOP, false)), p)
+		r.BroadcastFor(func(viewer *Player) string {
+			return safeFmtString(roomMsg, viewer.PlayerNameFor(p, pl.DOP, false))
+		}, p)
 		if wasDark && !r.IsDark() {
 			p.Send(r.FormatForPlayer(p))
 		}
@@ -283,7 +287,9 @@ func (w *World) cmdCast(p *Player, args string) {
 			roomMsg = "%s bierze głęboki oddech, a wokół jego dłoni migocze łagodna poświata."
 		}
 		p.Send(selfMsg)
-		r.BroadcastVisible(safeFmtString(roomMsg, p.Desc.CapShort(pl.MIA)), p)
+		r.BroadcastVisibleFor(func(viewer *Player) string {
+			return safeFmtString(roomMsg, viewer.PlayerNameFor(p, pl.MIA, true))
+		}, p)
 
 	case "ward":
 		p.WardPower = 5 + magicPower/14
@@ -297,7 +303,9 @@ func (w *World) cmdCast(p *Player, args string) {
 			roomMsg = "Powietrze wokół %s zadrżało lekko, tworząc ledwie widoczną osłonę."
 		}
 		p.Send(selfMsg)
-		r.BroadcastVisible(safeFmtString(roomMsg, p.Desc.ShortForm(pl.DOP, false)), p)
+		r.BroadcastVisibleFor(func(viewer *Player) string {
+			return safeFmtString(roomMsg, viewer.PlayerNameFor(p, pl.DOP, false))
+		}, p)
 
 	case "damage":
 		dmg := 14 + magicPower/4 + rand.Intn(10)
@@ -311,8 +319,10 @@ func (w *World) cmdCast(p *Player, args string) {
 			roomMsg = "Z dłoni %s wystrzeliwuje gwałtowne wyładowanie energii, uderzając w %s!"
 		}
 		p.Send(safeFmtString(selfMsg, targetNPC.Desc.ShortForm(pl.BIE, false)))
-		r.BroadcastVisible(safeFmtString(roomMsg,
-			p.Desc.ShortForm(pl.DOP, false), targetNPC.Desc.ShortForm(pl.BIE, false)), p)
+		r.BroadcastVisibleFor(func(viewer *Player) string {
+			return safeFmtString(roomMsg,
+				viewer.PlayerNameFor(p, pl.DOP, false), targetNPC.Desc.ShortForm(pl.BIE, false))
+		}, p)
 		if targetNPC.HP <= 0 {
 			w.handleDeath(p.Living, targetNPC.Living)
 		} else {
@@ -353,7 +363,9 @@ func (w *World) triggerParadoxBacklash(p *Player, sp SpellSpec) {
 	}
 	p.Send(selfMsg)
 	if p.Room != nil {
-		p.Room.BroadcastVisible(safeFmtString(roomMsg, p.Desc.ShortForm(pl.DOP, false)), p)
+		p.Room.BroadcastVisibleFor(func(viewer *Player) string {
+			return safeFmtString(roomMsg, viewer.PlayerNameFor(p, pl.DOP, false))
+		}, p)
 	}
 	if p.HP <= 0 {
 		w.handleDeath(nil, p.Living)

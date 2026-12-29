@@ -11,12 +11,15 @@ import (
 	"errors"
 	"fmt"
 	"goMud/internal/pl"
+	"goMud/internal/vm"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/sirupsen/logrus"
 )
 
 const (
@@ -90,6 +93,8 @@ type SavedAccount struct {
 	Paradox         int                    `json:"paradox,omitempty"`
 	Honor           int                    `json:"honor,omitempty"`
 	ActiveTitle     string                 `json:"active_title,omitempty"`
+	AppearanceAdjs  [][2]string            `json:"appearance_adjs,omitempty"`
+	Remembered      []string               `json:"remembered,omitempty"`
 	Vaults          map[string][]SavedItem `json:"vaults,omitempty"`
 	Crates          []ShippingCrate        `json:"crates,omitempty"`
 	NextCrateID     int                    `json:"next_crate_id,omitempty"`
@@ -395,7 +400,7 @@ func (w *World) deserializeItem(si SavedItem) *Item {
 		if si.CustomGender != "" {
 			g = pl.ParseGender(si.CustomGender)
 		}
-		it.Desc.SetName(pl.NewSimpleNoun(si.CustomShort, g))
+		it.Desc.SetName(pl.InflectNoun(si.CustomShort, g))
 		for _, adj := range si.CustomAdjectives {
 			it.Desc.AddAdjective(adj[0], adj[1])
 		}
@@ -529,6 +534,8 @@ func (w *World) SavePlayer(p *Player) error {
 		Paradox:         p.Paradox,
 		Honor:           p.Honor,
 		ActiveTitle:     p.ActiveTitle,
+		AppearanceAdjs:  p.AppearanceAdjs,
+		Remembered:      p.Remembered,
 		Vaults:          p.Vaults,
 		Crates:          p.Crates,
 		NextCrateID:     p.NextCrateID,
@@ -581,15 +588,18 @@ func (w *World) handleLoginInput(p *Player, line string) {
 		p.LoginAttempts = 0
 		if w.Accounts.Exists(p.Username) {
 			p.State = StateAskPassword
+			p.SetEcho(false)
 			p.Send(fmt.Sprintf("Witaj z powrotem, %s! Podaj hasło:", p.Username))
 		} else {
 			p.State = StateCreatePassword
+			p.SetEcho(false)
 			p.Send(fmt.Sprintf("Nowa postać %q. Podaj hasło (min. 3 znaki):", p.Username))
 		}
 
 	case StateAskPassword:
 		acc, err := w.Accounts.Load(p.Username)
 		if err != nil {
+			p.SetEcho(true)
 			w.releasePendingLogin(p)
 			p.Send("Błąd odczytu konta. Podaj imię ponownie:")
 			p.State = StateAskName
@@ -599,6 +609,7 @@ func (w *World) handleLoginInput(p *Player, line string) {
 		if !ok {
 			p.LoginAttempts++
 			if p.LoginAttempts >= maxLoginAttempts {
+				p.SetEcho(true)
 				p.Send("Zbyt wiele nieudanych prób logowania. Połączenie zostaje zamknięte.")
 				w.handlePlayerDisconnect(p)
 				return
@@ -606,6 +617,7 @@ func (w *World) handleLoginInput(p *Player, line string) {
 			p.Send("Nieprawidłowe hasło. Spróbuj ponownie:")
 			return
 		}
+		p.SetEcho(true)
 		key := strings.ToLower(p.Username)
 		if _, online := w.Players[key]; online {
 			w.releasePendingLogin(p)
@@ -623,6 +635,8 @@ func (w *World) handleLoginInput(p *Player, line string) {
 		p.PasswordSalt = acc.PasswordSalt
 		p.WizardLevel = acc.WizardLevel
 		p.HomeRoom = acc.HomeRoom
+		p.AppearanceAdjs = acc.AppearanceAdjs
+		p.Remembered = acc.Remembered
 		p.SetIdentity(acc.Username, acc.Gender)
 		p.Stats = acc.Stats
 		p.MaxHP = acc.MaxHP
@@ -684,6 +698,14 @@ func (w *World) handleLoginInput(p *Player, line string) {
 		if p.GetMoney() == 0 && acc.Money > 0 {
 			p.AddMoney(acc.Money)
 		}
+		// Force appearance selection on first login for legacy accounts when mudlib defines chargen migration.
+		if len(p.AppearanceAdjs) == 0 {
+			p.PendingLoginRoom = acc.RoomPath
+			if w.startChargen(p, true, "appearance") {
+				return
+			}
+			p.PendingLoginRoom = ""
+		}
 		w.enterWorld(p, acc.RoomPath)
 		if needsUpgrade {
 			_ = w.SavePlayer(p)
@@ -696,14 +718,26 @@ func (w *World) handleLoginInput(p *Player, line string) {
 		}
 		salt, err := generateSalt()
 		if err != nil {
+			p.SetEcho(true)
 			p.Send("Wewnętrzny błąd generatora losowego. Spróbuj ponownie później.")
 			w.handlePlayerDisconnect(p)
 			return
 		}
+		p.SetEcho(true)
 		p.PasswordSalt = salt
 		p.PasswordHash = hashPassword(trimmed, salt)
+		p.SetIdentity(p.Username, "male")
+		p.SetStats([6]int{30, 28, 32, 24, 24, 26})
+		p.Hunger = 800
+		p.Thirst = 800
+		if w.startChargen(p, false, "") {
+			return
+		}
 		p.State = StateCreateGender
 		p.Send("Wybierz płeć postaci ([m]ężczyzna / [k]obieta):")
+
+	case StateChargen:
+		w.handleChargenInput(p, line)
 
 	case StateCreateGender:
 		norm := pl.Normalize(trimmed)
@@ -776,6 +810,85 @@ func (w *World) handleLoginInput(p *Player, line string) {
 	}
 }
 
+func (w *World) resolveChargenScript() string {
+	if w.ChargenScript != "" {
+		return strings.TrimSuffix(strings.Trim(w.ChargenScript, "/"), ".gms")
+	}
+	if _, err := os.Stat(filepath.Join(w.MudlibPath, "chargen.gms")); err == nil {
+		return "chargen"
+	}
+	return ""
+}
+
+func (w *World) startChargen(p *Player, isMigration bool, reason string) bool {
+	script := w.resolveChargenScript()
+	if script == "" {
+		return false
+	}
+	obj, err := w.VM.NewObjectFromPath(w.MudlibPath, script)
+	if err != nil {
+		logrus.Errorf("Failed loading chargen script %q: %v", script, err)
+		return false
+	}
+	method := "Start"
+	var args []vm.Value
+	if isMigration {
+		method = "StartMigration"
+		args = []vm.Value{vm.NewStringValue(reason)}
+	}
+	if !obj.HasMethod(method) {
+		return false
+	}
+	p.ChargenObj = obj
+	p.ChargenIsMigration = isMigration
+	p.State = StateChargen
+	ctx := w.newContext(p, nil, nil, nil)
+	if _, err := w.VM.Call(obj, method, args, ctx); err != nil {
+		logrus.Errorf("Chargen %q.%s failed: %v", script, method, err)
+		p.ChargenObj = nil
+		p.ChargenIsMigration = false
+		return false
+	}
+	return true
+}
+
+func (w *World) handleChargenInput(p *Player, line string) {
+	if p.ChargenObj == nil || !p.ChargenObj.HasMethod("OnInput") {
+		w.completeChargen(p, w.StartingRoom)
+		return
+	}
+	ctx := w.newContext(p, nil, nil, nil)
+	if _, err := w.VM.Call(p.ChargenObj, "OnInput", []vm.Value{vm.NewStringValue(line)}, ctx); err != nil {
+		logrus.Errorf("Chargen OnInput failed: %v", err)
+		p.Send("Wystąpił błąd kreatora postaci. Spróbuj ponownie.")
+	}
+}
+
+func (w *World) completeChargen(p *Player, startRoom string) {
+	isMig := p.ChargenIsMigration
+	migRoom := p.PendingLoginRoom
+	p.ChargenObj = nil
+	p.ChargenIsMigration = false
+	p.PendingLoginRoom = ""
+	if isMig {
+		target := startRoom
+		if target == "" {
+			target = migRoom
+		}
+		w.enterWorld(p, target)
+		_ = w.SavePlayer(p)
+		return
+	}
+	if startRoom == "" {
+		if p.HomeRoom != "" {
+			startRoom = p.HomeRoom
+		} else {
+			startRoom = w.StartingRoom
+		}
+	}
+	w.finishNewCharacter(p, startRoom)
+}
+
 func (w *World) finishNewCharacter(p *Player, startRoom string) {
 	key := strings.ToLower(p.Username)
 	if _, online := w.Players[key]; online || w.Accounts.Exists(p.Username) {
@@ -820,6 +933,11 @@ func (w *World) enterWorld(p *Player, roomPath string) {
 		_ = w.MovePlayer(p, w.StartingRoom, "", false)
 	}
 	w.notifyPlayerMail(p)
+	if p.WizardLevel > 0 && w.Reports != nil {
+		if open := w.Reports.OpenCount(); open > 0 {
+			p.Send(fmt.Sprintf("-------------------------------------------------------------\nSkrzynka czarodziejów: otwarte zgłoszenia (%d). Wpisz 'zgloszenia', aby przejrzeć.\n-------------------------------------------------------------", open))
+		}
+	}
 	w.pushGMCPAll(p, false)
 }
 

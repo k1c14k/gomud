@@ -107,21 +107,30 @@ func (d *Descriptor) Matches(query string) bool {
 		}
 	}
 
-	// Try splitting words into leading adjectives + trailing noun phrase (1..len-1 words).
-	for split := 1; split < len(words); split++ {
-		allAdj := true
-		for i := 0; i < split; i++ {
-			if !adjForms[words[i]] {
-				allAdj = false
-				break
+	// Match any contiguous noun phrase with leading and/or trailing adjectives
+	// (e.g. "czerwona flare", "zupe preriowa", "goraca zupe preriowa", "latarnie naftowa").
+	for start := 0; start < len(words); start++ {
+		for end := start + 1; end <= len(words); end++ {
+			if start == 0 && end == len(words) {
+				continue
 			}
-		}
-		if !allAdj {
-			continue
-		}
-		rest := strings.Join(words[split:], " ")
-		if nounMatch(rest) {
-			return true
+			allOuterAdj := true
+			for i := 0; i < len(words); i++ {
+				if i >= start && i < end {
+					continue
+				}
+				if !adjForms[words[i]] {
+					allOuterAdj = false
+					break
+				}
+			}
+			if !allOuterAdj {
+				continue
+			}
+			phrase := strings.Join(words[start:end], " ")
+			if nounMatch(phrase) {
+				return true
+			}
 		}
 	}
 
@@ -213,6 +222,7 @@ func (d *Descriptor) MatchesPluralQuery(query string) bool {
 		return false
 	}
 	adjPlForms := make(map[string]bool)
+	adjSgForms := make(map[string]bool)
 	genders := []Gender{d.Gender()}
 	for _, nf := range d.Names {
 		genders = append(genders, nf.Gender)
@@ -221,23 +231,36 @@ func (d *Descriptor) MatchesPluralQuery(query string) bool {
 		for _, g := range genders {
 			for c := MIA; c <= MIE; c++ {
 				adjPlForms[Normalize(DeclineAdjective(adj.MascSg, adj.MascPl, g, c, true))] = true
+				adjSgForms[Normalize(DeclineAdjective(adj.MascSg, adj.MascPl, g, c, false))] = true
 			}
 		}
 	}
-	for split := 1; split < len(words); split++ {
-		allAdjPl := true
-		for i := 0; i < split; i++ {
-			if !adjPlForms[words[i]] {
-				allAdjPl = false
-				break
+	for start := 0; start < len(words); start++ {
+		for end := start + 1; end <= len(words); end++ {
+			if start == 0 && end == len(words) {
+				continue
 			}
-		}
-		if !allAdjPl {
-			continue
-		}
-		rest := strings.Join(words[split:], " ")
-		if !isSgMiaBie(rest) && isPlAny(rest) {
-			return true
+			allOuterAdjPl := true
+			hasUnambiguousPlAdj := false
+			for i := 0; i < len(words); i++ {
+				if i >= start && i < end {
+					continue
+				}
+				if !adjPlForms[words[i]] {
+					allOuterAdjPl = false
+					break
+				}
+				if !adjSgForms[words[i]] {
+					hasUnambiguousPlAdj = true
+				}
+			}
+			if !allOuterAdjPl {
+				continue
+			}
+			phrase := strings.Join(words[start:end], " ")
+			if isPlAny(phrase) && (hasUnambiguousPlAdj || !isSgMiaBie(phrase)) {
+				return true
+			}
 		}
 	}
 	return false

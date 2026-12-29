@@ -88,3 +88,42 @@ func TestTelnetGMCPNegotiationInboundAndOutboundFrames(t *testing.T) {
 		t.Fatalf("formatGMCPFrame failed to escape 0xFF: %x", escaped)
 	}
 }
+
+func TestTelnetEchoMaskingWithoutGMCP(t *testing.T) {
+	connCmd := make(chan ConnectionCommand, 16)
+	connRead := make(chan ConnectionRead, 16)
+	lineIn := make(chan string, 8)
+	lineOut := make(chan string, 8)
+	gmcpIn := make(chan game.GMCPMessage, 8)
+	gmcpOut := make(chan game.GMCPMessage, 8)
+
+	tn := NewTelnetWithGMCP(connCmd, connRead, lineIn, lineOut, gmcpIn, gmcpOut)
+	tn.HandleConnection()
+	defer close(connRead)
+
+	// Drain initial WILL MCCP2 / WILL GMCP
+	<-connCmd
+
+	// Even without GMCP negotiated, EchoOff/EchoOn must emit RFC 857 IAC WILL/WONT ECHO
+	gmcpOut <- game.GMCPMessage{Control: game.GMCPControlEchoOff}
+	select {
+	case cmd := <-connCmd:
+		want := []byte{byte(InterpretAsCommand), byte(Will), byte(Echo)}
+		if !bytes.Equal(cmd.data, want) {
+			t.Fatalf("expected IAC WILL ECHO (%x), got %x", want, cmd.data)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for IAC WILL ECHO")
+	}
+
+	gmcpOut <- game.GMCPMessage{Control: game.GMCPControlEchoOn}
+	select {
+	case cmd := <-connCmd:
+		want := []byte{byte(InterpretAsCommand), byte(Wont), byte(Echo)}
+		if !bytes.Equal(cmd.data, want) {
+			t.Fatalf("expected IAC WONT ECHO (%x), got %x", want, cmd.data)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for IAC WONT ECHO")
+	}
+}

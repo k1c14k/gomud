@@ -15,11 +15,14 @@ func (w *World) handlePlayerInput(p *Player, rawLine string) {
 		return
 	}
 	switch p.State {
-	case StateAskName, StateAskPassword, StateCreatePassword, StateCreateGender, StateChooseStart:
+	case StateAskName, StateAskPassword, StateCreatePassword, StateCreateGender, StateChooseStart, StateChargen:
 		w.handleLoginInput(p, rawLine)
 		return
 	case StateMailSubject, StateMailBody:
 		w.handleMailInput(p, rawLine)
+		return
+	case StateBugReportBody:
+		w.handleReportInput(p, rawLine)
 		return
 	}
 
@@ -164,6 +167,22 @@ func (w *World) handlePlayerInput(p *Player, rawLine string) {
 		w.cmdAsk(p, rest)
 	case "mow", "powiedz":
 		w.cmdSay(p, rest)
+	case "przedstaw":
+		w.cmdIntroduce(p, rest)
+	case "zapamietaj":
+		w.cmdRemember(p, rest)
+	case "zapomnij":
+		w.cmdForget(p, rest)
+	case "zapamietani":
+		w.cmdRemembered(p)
+	case "zglos":
+		w.cmdReportStart(p, rest)
+	case "zgloszenia":
+		w.cmdWizardReportsList(p, rest)
+	case "zgloszenie":
+		w.cmdWizardReportRead(p, rest)
+	case "zamknij_zgloszenie":
+		w.cmdWizardReportClose(p, rest)
 	case "kto":
 		w.cmdWho(p)
 	case "czas", "pogoda", "pora":
@@ -347,9 +366,9 @@ func (w *World) cmdExamine(p *Player, query string) {
 			p.Send(n.InspectText())
 			return
 		}
-		// 4. Other players in room
-		if other, ok := pl.MatchFromList(p.Room.Players, func(x *Player) *pl.Descriptor { return x.Desc }, query); ok {
-			p.Send(other.InspectText())
+		// 4. Other players in room (unknown players match only by physical description)
+		if other, ok := matchPlayerFor(p, p.Room.Players, query); ok {
+			p.Send(other.InspectTextFor(p))
 			return
 		}
 		// 4b. Docked vehicles/transports
@@ -496,7 +515,9 @@ func (w *World) cmdTake(p *Player, args string) {
 		}
 		takenStr := strings.Join(parts, ", ")
 		p.Send(fmt.Sprintf("Wyjmujesz %s z %s.", takenStr, cont.Desc.ShortForm(pl.DOP, false)))
-		p.Room.BroadcastVisible(fmt.Sprintf("%s wyjmuje %s z %s.", p.Desc.CapShort(pl.MIA), takenStr, cont.Desc.ShortForm(pl.DOP, false)), p)
+		p.Room.BroadcastVisibleFor(func(viewer *Player) string {
+			return fmt.Sprintf("%s wyjmuje %s z %s.", viewer.PlayerNameFor(p, pl.MIA, true), takenStr, cont.Desc.ShortForm(pl.DOP, false))
+		}, p)
 		return
 	}
 
@@ -573,7 +594,9 @@ func (w *World) cmdTake(p *Player, args string) {
 	}
 	takenStr := strings.Join(parts, ", ")
 	p.Send(fmt.Sprintf("Podnosisz %s.", takenStr))
-	p.Room.BroadcastVisible(fmt.Sprintf("%s podnosi %s.", p.Desc.CapShort(pl.MIA), takenStr), p)
+	p.Room.BroadcastVisibleFor(func(viewer *Player) string {
+		return fmt.Sprintf("%s podnosi %s.", viewer.PlayerNameFor(p, pl.MIA, true), takenStr)
+	}, p)
 }
 
 func (w *World) cmdDrop(p *Player, args string) {
@@ -635,7 +658,9 @@ func (w *World) cmdDrop(p *Player, args string) {
 	}
 	dropStr := strings.Join(parts, ", ")
 	p.Send(fmt.Sprintf("Kładziesz %s na ziemi.", dropStr))
-	p.Room.BroadcastVisible(fmt.Sprintf("%s kładzie %s na ziemi.", p.Desc.CapShort(pl.MIA), dropStr), p)
+	p.Room.BroadcastVisibleFor(func(viewer *Player) string {
+		return fmt.Sprintf("%s kładzie %s na ziemi.", viewer.PlayerNameFor(p, pl.MIA, true), dropStr)
+	}, p)
 }
 
 func (w *World) cmdPut(p *Player, args string) {
@@ -718,7 +743,9 @@ func (w *World) cmdPut(p *Player, args string) {
 	putStr := strings.Join(parts, ", ")
 	p.Send(fmt.Sprintf("Wkładasz %s do %s.", putStr, cont.Desc.ShortForm(pl.DOP, false)))
 	if p.Room != nil {
-		p.Room.BroadcastVisible(fmt.Sprintf("%s wkłada %s do %s.", p.Desc.CapShort(pl.MIA), putStr, cont.Desc.ShortForm(pl.DOP, false)), p)
+		p.Room.BroadcastVisibleFor(func(viewer *Player) string {
+			return fmt.Sprintf("%s wkłada %s do %s.", viewer.PlayerNameFor(p, pl.MIA, true), putStr, cont.Desc.ShortForm(pl.DOP, false))
+		}, p)
 	}
 }
 
@@ -760,7 +787,9 @@ func (w *World) cmdOpenClose(p *Player, query string, open bool) {
 		cont.Open = true
 		p.Send(fmt.Sprintf("Otwierasz %s.", cont.Desc.ShortForm(pl.BIE, false)))
 		if p.Room != nil {
-			p.Room.BroadcastVisible(fmt.Sprintf("%s otwiera %s.", p.Desc.CapShort(pl.MIA), cont.Desc.ShortForm(pl.BIE, false)), p)
+			p.Room.BroadcastVisibleFor(func(viewer *Player) string {
+				return fmt.Sprintf("%s otwiera %s.", viewer.PlayerNameFor(p, pl.MIA, true), cont.Desc.ShortForm(pl.BIE, false))
+			}, p)
 		}
 	} else {
 		if !cont.Open {
@@ -770,7 +799,9 @@ func (w *World) cmdOpenClose(p *Player, query string, open bool) {
 		cont.Open = false
 		p.Send(fmt.Sprintf("Zamykasz %s.", cont.Desc.ShortForm(pl.BIE, false)))
 		if p.Room != nil {
-			p.Room.BroadcastVisible(fmt.Sprintf("%s zamyka %s.", p.Desc.CapShort(pl.MIA), cont.Desc.ShortForm(pl.BIE, false)), p)
+			p.Room.BroadcastVisibleFor(func(viewer *Player) string {
+				return fmt.Sprintf("%s zamyka %s.", viewer.PlayerNameFor(p, pl.MIA, true), cont.Desc.ShortForm(pl.BIE, false))
+			}, p)
 		}
 	}
 }
@@ -809,7 +840,9 @@ func (w *World) cmdLightExtinguish(p *Player, query string, light bool) {
 		it.Lit = true
 		p.Send(fmt.Sprintf("Zapalasz %s. Jaskrawy blask rozprasza mrok.", it.Desc.ShortForm(pl.BIE, false)))
 		if p.Room != nil {
-			p.Room.Broadcast(fmt.Sprintf("%s zapala %s.", p.Desc.CapShort(pl.MIA), it.Desc.ShortForm(pl.BIE, false)), p)
+			p.Room.BroadcastFor(func(viewer *Player) string {
+				return fmt.Sprintf("%s zapala %s.", viewer.PlayerNameFor(p, pl.MIA, true), it.Desc.ShortForm(pl.BIE, false))
+			}, p)
 			if wasDark && !p.Room.IsDark() {
 				p.Send(p.Room.FormatForPlayer(p))
 			}
@@ -822,7 +855,9 @@ func (w *World) cmdLightExtinguish(p *Player, query string, light bool) {
 		it.Lit = false
 		p.Send(fmt.Sprintf("Gasisz %s.", it.Desc.ShortForm(pl.BIE, false)))
 		if p.Room != nil {
-			p.Room.Broadcast(fmt.Sprintf("%s gasi %s.", p.Desc.CapShort(pl.MIA), it.Desc.ShortForm(pl.BIE, false)), p)
+			p.Room.BroadcastFor(func(viewer *Player) string {
+				return fmt.Sprintf("%s gasi %s.", viewer.PlayerNameFor(p, pl.MIA, true), it.Desc.ShortForm(pl.BIE, false))
+			}, p)
 		}
 	}
 }
@@ -843,7 +878,9 @@ func (w *World) cmdWield(p *Player, query string) {
 	}
 	p.Send(fmt.Sprintf("Dobywasz %s.", it.Desc.ShortForm(pl.DOP, false)))
 	if p.Room != nil {
-		p.Room.BroadcastVisible(fmt.Sprintf("%s dobywa %s.", p.Desc.CapShort(pl.MIA), it.Desc.ShortForm(pl.DOP, false)), p)
+		p.Room.BroadcastVisibleFor(func(viewer *Player) string {
+			return fmt.Sprintf("%s dobywa %s.", viewer.PlayerNameFor(p, pl.MIA, true), it.Desc.ShortForm(pl.DOP, false))
+		}, p)
 	}
 }
 
@@ -860,7 +897,9 @@ func (w *World) cmdUnwield(p *Player, query string) {
 	p.Unwield(it)
 	p.Send(fmt.Sprintf("Chowasz %s.", it.Desc.ShortForm(pl.BIE, false)))
 	if p.Room != nil {
-		p.Room.BroadcastVisible(fmt.Sprintf("%s chowa %s.", p.Desc.CapShort(pl.MIA), it.Desc.ShortForm(pl.BIE, false)), p)
+		p.Room.BroadcastVisibleFor(func(viewer *Player) string {
+			return fmt.Sprintf("%s chowa %s.", viewer.PlayerNameFor(p, pl.MIA, true), it.Desc.ShortForm(pl.BIE, false))
+		}, p)
 	}
 }
 
@@ -880,7 +919,9 @@ func (w *World) cmdWear(p *Player, query string) {
 	}
 	p.Send(fmt.Sprintf("Zakładasz %s.", it.Desc.ShortForm(pl.BIE, false)))
 	if p.Room != nil {
-		p.Room.BroadcastVisible(fmt.Sprintf("%s zakłada %s.", p.Desc.CapShort(pl.MIA), it.Desc.ShortForm(pl.BIE, false)), p)
+		p.Room.BroadcastVisibleFor(func(viewer *Player) string {
+			return fmt.Sprintf("%s zakłada %s.", viewer.PlayerNameFor(p, pl.MIA, true), it.Desc.ShortForm(pl.BIE, false))
+		}, p)
 	}
 }
 
@@ -897,7 +938,9 @@ func (w *World) cmdRemoveArmour(p *Player, query string) {
 	p.RemoveArmour(it)
 	p.Send(fmt.Sprintf("Zdejmujesz %s.", it.Desc.ShortForm(pl.BIE, false)))
 	if p.Room != nil {
-		p.Room.BroadcastVisible(fmt.Sprintf("%s zdejmuje %s.", p.Desc.CapShort(pl.MIA), it.Desc.ShortForm(pl.BIE, false)), p)
+		p.Room.BroadcastVisibleFor(func(viewer *Player) string {
+			return fmt.Sprintf("%s zdejmuje %s.", viewer.PlayerNameFor(p, pl.MIA, true), it.Desc.ShortForm(pl.BIE, false))
+		}, p)
 	}
 }
 
@@ -930,7 +973,9 @@ func (w *World) cmdEatItem(p *Player, query string) {
 	it.Servings--
 	p.Send(fmt.Sprintf("Zjadasz %s. Czujesz przypływ sił.", it.Desc.ShortForm(pl.BIE, false)))
 	if p.Room != nil {
-		p.Room.BroadcastVisible(fmt.Sprintf("%s zjada %s.", p.Desc.CapShort(pl.MIA), it.Desc.ShortForm(pl.BIE, false)), p)
+		p.Room.BroadcastVisibleFor(func(viewer *Player) string {
+			return fmt.Sprintf("%s zjada %s.", viewer.PlayerNameFor(p, pl.MIA, true), it.Desc.ShortForm(pl.BIE, false))
+		}, p)
 	}
 	if it.Servings <= 0 {
 		p.RemoveItem(it)
@@ -967,7 +1012,9 @@ func (w *World) cmdDrinkItem(p *Player, query string) {
 	p.RecoverFatigue(70, 50)
 	p.Send(fmt.Sprintf("Pijesz łyk z %s (%s).", it.Desc.ShortForm(pl.DOP, false), it.DrinkFillDesc()))
 	if p.Room != nil {
-		p.Room.BroadcastVisible(fmt.Sprintf("%s pije z %s.", p.Desc.CapShort(pl.MIA), it.Desc.ShortForm(pl.DOP, false)), p)
+		p.Room.BroadcastVisibleFor(func(viewer *Player) string {
+			return fmt.Sprintf("%s pije z %s.", viewer.PlayerNameFor(p, pl.MIA, true), it.Desc.ShortForm(pl.DOP, false))
+		}, p)
 	}
 	if it.Servings <= 0 && !it.Refillable {
 		p.RemoveItem(it)
@@ -998,12 +1045,16 @@ func (w *World) cmdKill(p *Player, query string) {
 				return
 			}
 			p.Send(fmt.Sprintf("Przenosisz swój atak na %s!", npc.Desc.ShortForm(pl.BIE, false)))
-			p.Room.BroadcastVisible(fmt.Sprintf("%s kieruje swój atak na %s!", p.Desc.CapShort(pl.MIA), npc.Desc.ShortForm(pl.BIE, false)), p)
+			p.Room.BroadcastVisibleFor(func(viewer *Player) string {
+				return fmt.Sprintf("%s kieruje swój atak na %s!", viewer.PlayerNameFor(p, pl.MIA, true), npc.Desc.ShortForm(pl.BIE, false))
+			}, p)
 			w.startCombat(p.Living, npc.Living)
 			return
 		}
 		p.Send(fmt.Sprintf("Rzucasz się na %s!", npc.Desc.ShortForm(pl.BIE, false)))
-		p.Room.BroadcastVisible(fmt.Sprintf("%s atakuje %s!", p.Desc.CapShort(pl.MIA), npc.Desc.ShortForm(pl.BIE, false)), p)
+		p.Room.BroadcastVisibleFor(func(viewer *Player) string {
+			return fmt.Sprintf("%s atakuje %s!", viewer.PlayerNameFor(p, pl.MIA, true), npc.Desc.ShortForm(pl.BIE, false))
+		}, p)
 		w.startCombat(p.Living, npc.Living)
 		if w.tickCount-p.LastAttackTick >= 2 {
 			p.LastAttackTick = w.tickCount
@@ -1034,7 +1085,9 @@ func (w *World) cmdAsk(p *Player, args string) {
 		return
 	}
 	p.Send(fmt.Sprintf("Pytasz %s o %s.", npc.Desc.ShortForm(pl.BIE, false), topic))
-	p.Room.BroadcastVisible(fmt.Sprintf("%s rozmawia chwilę z %s.", p.Desc.CapShort(pl.MIA), npc.Desc.ShortForm(pl.NAR, false)), p)
+	p.Room.BroadcastVisibleFor(func(viewer *Player) string {
+		return fmt.Sprintf("%s rozmawia chwilę z %s.", viewer.PlayerNameFor(p, pl.MIA, true), npc.Desc.ShortForm(pl.NAR, false))
+	}, p)
 
 	if t, found := npc.FindAskTopic(topic); found && t.Callback != "" && npc.VMObject != nil && npc.VMObject.HasMethod(t.Callback) {
 		ctx := w.newContext(p, p.Room, nil, npc)
@@ -1090,7 +1143,7 @@ func (w *World) cmdGive(p *Player, args string) {
 
 	for split := 1; split < len(fields); split++ {
 		recQuery := strings.Join(fields[split:], " ")
-		if tp, ok := pl.MatchFromList(otherPlayers, func(x *Player) *pl.Descriptor { return x.Desc }, recQuery); ok {
+		if tp, ok := matchPlayerFor(p, otherPlayers, recQuery); ok {
 			targetPlayer = tp
 			itemQuery = strings.Join(fields[:split], " ")
 			break
@@ -1133,7 +1186,7 @@ func (w *World) cmdGive(p *Player, args string) {
 				cid := it.effectiveCoinID(reg)
 				probe := reg.NewCoinItem(w.nextID("coin"), cid, amt)
 				if targetPlayer.CarryingWeight()+probe.TotalWeight() > targetPlayer.MaxCarryWeight() {
-					p.Send(fmt.Sprintf("%s nie udźwignie już więcej.", targetPlayer.Desc.CapShort(pl.MIA)))
+					p.Send(fmt.Sprintf("%s nie udźwignie już więcej.", p.PlayerNameFor(targetPlayer, pl.MIA, true)))
 					break
 				}
 				stack := p.TakeCoinStack(w.nextID("coin"), cid, amt)
@@ -1150,7 +1203,7 @@ func (w *World) cmdGive(p *Player, args string) {
 				continue
 			}
 			if err := targetPlayer.AddItem(it); err != nil {
-				p.Send(fmt.Sprintf("%s nie udźwignie już więcej.", targetPlayer.Desc.CapShort(pl.MIA)))
+				p.Send(fmt.Sprintf("%s nie udźwignie już więcej.", p.PlayerNameFor(targetPlayer, pl.MIA, true)))
 				break
 			}
 			p.RemoveItem(it)
@@ -1177,9 +1230,11 @@ func (w *World) cmdGive(p *Player, args string) {
 		}
 		selfStr := strings.Join(partsSelf, ", ")
 		targetStr := strings.Join(partsTarget, ", ")
-		p.Send(fmt.Sprintf("Wręczasz %s %s.", selfStr, targetPlayer.Desc.ShortForm(pl.CEL, false)))
-		targetPlayer.Send(fmt.Sprintf("%s wręcza ci %s.", p.Desc.CapShort(pl.MIA), targetStr))
-		p.Room.BroadcastVisible(fmt.Sprintf("%s przekazuje coś %s.", p.Desc.CapShort(pl.MIA), targetPlayer.Desc.ShortForm(pl.CEL, false)), p, targetPlayer)
+		p.Send(fmt.Sprintf("Wręczasz %s %s.", selfStr, p.PlayerNameFor(targetPlayer, pl.CEL, false)))
+		targetPlayer.Send(fmt.Sprintf("%s wręcza ci %s.", targetPlayer.PlayerNameFor(p, pl.MIA, true), targetStr))
+		p.Room.BroadcastVisibleFor(func(viewer *Player) string {
+			return fmt.Sprintf("%s przekazuje coś %s.", viewer.PlayerNameFor(p, pl.MIA, true), viewer.PlayerNameFor(targetPlayer, pl.CEL, false))
+		}, p, targetPlayer)
 		return
 	}
 
@@ -1247,10 +1302,12 @@ func (w *World) cmdSay(p *Player, text string) {
 	p.Send(fmt.Sprintf("Mówisz: %s", text))
 	w.pushGMCPComm(p, "say", p.Username, text)
 	if p.Room != nil {
-		p.Room.Broadcast(fmt.Sprintf("%s mówi: %s", p.Desc.CapShort(pl.MIA), text), p)
+		p.Room.BroadcastFor(func(viewer *Player) string {
+			return fmt.Sprintf("%s mówi: %s", viewer.PlayerNameFor(p, pl.MIA, true), text)
+		}, p)
 		for _, other := range p.Room.Players {
 			if other != p {
-				w.pushGMCPComm(other, "say", p.Username, text)
+				w.pushGMCPComm(other, "say", other.PlayerNameFor(p, pl.MIA, true), text)
 			}
 		}
 	}
@@ -1263,7 +1320,18 @@ func (w *World) cmdWho(p *Player) {
 		if plObj.Room != nil {
 			loc = " — " + plObj.Room.Short
 		}
-		names = append(names, "  "+plObj.Username+" ("+plObj.DisplayTitle()+")"+loc)
+		if plObj == p {
+			names = append(names, "  "+plObj.Username+" ("+plObj.DisplayTitle()+")"+loc)
+		} else if p.WizardLevel > 0 {
+			if plObj.UnknownDesc == nil {
+				plObj.RebuildUnknownDesc()
+			}
+			names = append(names, "  "+plObj.Username+" ["+plObj.UnknownDesc.ShortForm(pl.MIA, false)+"] ("+plObj.DisplayTitle()+")"+loc)
+		} else if p.KnowsPlayer(plObj) {
+			names = append(names, "  "+plObj.Username+" ("+plObj.DisplayTitle()+")"+loc)
+		} else {
+			names = append(names, "  "+p.PlayerNameFor(plObj, pl.MIA, true))
+		}
 	}
 	sort.Strings(names)
 	worldName := "GoMud"
@@ -1292,7 +1360,9 @@ func (w *World) cmdRest(p *Player) {
 	p.Send("Siadasz na chwilę, by złapać oddech i zebrać myśli.")
 	w.pushGMCPCharStatus(p, false)
 	if p.Room != nil {
-		p.Room.BroadcastVisible(fmt.Sprintf("%s siada na chwilę, by odpocząć.", p.Desc.CapShort(pl.MIA)), p)
+		p.Room.BroadcastVisibleFor(func(viewer *Player) string {
+			return fmt.Sprintf("%s siada na chwilę, by odpocząć.", viewer.PlayerNameFor(p, pl.MIA, true))
+		}, p)
 		w.pushGMCPRoomEntitiesToRoom(p.Room)
 	}
 }
@@ -1307,7 +1377,9 @@ func (w *World) cmdStand(p *Player) {
 	p.Send("Podnosisz się na nogi.")
 	w.pushGMCPCharStatus(p, false)
 	if p.Room != nil {
-		p.Room.BroadcastVisible(fmt.Sprintf("%s podnosi się na nogi.", p.Desc.CapShort(pl.MIA)), p)
+		p.Room.BroadcastVisibleFor(func(viewer *Player) string {
+			return fmt.Sprintf("%s podnosi się na nogi.", viewer.PlayerNameFor(p, pl.MIA, true))
+		}, p)
 		w.pushGMCPRoomEntitiesToRoom(p.Room)
 	}
 }
@@ -1339,7 +1411,8 @@ func (w *World) generalHelpText() string {
                 poczta (listy, przeczytaj <nr>, napisz <gracz>, doslij, usun, ?poczta)
   Transport   : wsiadz [do <pojazd>], wysiadz, wyjrzyj, rozklad
   Społeczność : mow <tekst> (lub '<tekst>), krzyknij <tekst>, szepnij <gracz> <tekst>,
+                przedstaw [sie] [komu], zapamietaj <osoba>, zapomnij <imię>, zapamietani,
                 zapytaj <npc> o <temat>, kto
   Drużyna     : druzyna, zapros/dolacz <gracz>, opusc, podazaj, grupa <tekst>
-  System      : zapisz, zakoncz`, strings.ToUpper(worldName))
+  System      : zglos <błąd w lokacji / obiekcie>, zapisz, zakoncz`, strings.ToUpper(worldName))
 }

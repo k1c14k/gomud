@@ -141,8 +141,10 @@ func (w *World) cmdCount(p *Player, args string) {
 	p.Send(fmt.Sprintf("Zaczynasz uważnie liczyć %s...", matchedGroup.Sample.Desc.ShortForm(pl.BIE, true)))
 	w.pushGMCPCharStatus(p, false)
 	if p.Room != nil {
-		p.Room.BroadcastVisible(fmt.Sprintf("%s pochyla się i zaczyna skrupulatnie liczyć %s.",
-			p.Desc.CapShort(pl.MIA), matchedGroup.Sample.Desc.ShortForm(pl.BIE, true)), p)
+		p.Room.BroadcastVisibleFor(func(viewer *Player) string {
+			return fmt.Sprintf("%s pochyla się i zaczyna skrupulatnie liczyć %s.",
+				viewer.PlayerNameFor(p, pl.MIA, true), matchedGroup.Sample.Desc.ShortForm(pl.BIE, true))
+		}, p)
 	}
 }
 

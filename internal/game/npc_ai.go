@@ -29,7 +29,9 @@ func (w *World) checkAggressiveNPCs(r *Room, preferred *Player) {
 			continue
 		}
 		target.Send(fmt.Sprintf("%s rzuca się na ciebie!", n.Desc.CapShort(pl.MIA)))
-		r.BroadcastVisible(fmt.Sprintf("%s rzuca się na %s!", n.Desc.CapShort(pl.MIA), target.Desc.ShortForm(pl.BIE, false)), target)
+		r.BroadcastVisibleFor(func(viewer *Player) string {
+			return fmt.Sprintf("%s rzuca się na %s!", n.Desc.CapShort(pl.MIA), viewer.PlayerNameFor(target, pl.BIE, false))
+		}, target)
 		w.startCombat(n.Living, target.Living)
 	}
 }

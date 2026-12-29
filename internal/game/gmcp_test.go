@@ -121,12 +121,15 @@ func Init() {
 	tc.send("m")
 	tc.waitFor("Plac Centralny")
 
-	// Collect initial batch of GMCP messages
+	// Collect initial batch of GMCP data packages (ignoring out-of-band Telnet control frames like EchoOff/EchoOn)
 	got := make(map[string][]byte)
 	deadline := time.After(2 * time.Second)
 	for len(got) < 7 {
 		select {
 		case m := <-gmcpOut:
+			if m.Package == "" {
+				continue
+			}
 			got[m.Package] = m.Data
 		case <-deadline:
 			t.Fatalf("expected 7 initial GMCP packages, got only: %v", got)

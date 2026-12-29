@@ -20,6 +20,7 @@ type World struct {
 	MudlibPath    string
 	DataPath      string
 	StartingRoom  string
+	ChargenScript string
 	ResetInterval int // seconds
 
 	VM            *vm.VirtualMachine
@@ -31,6 +32,7 @@ type World struct {
 	LoadedDomains map[string]bool
 	Accounts      *AccountStore
 	Mail          *MailService
+	Reports       *ReportService
 	Clock         *WorldClock
 	Config        *WorldConfig
 	Currencies    *CurrencyRegistry
@@ -121,6 +123,7 @@ func NewWorld(mudlibPath, dataPath, startingRoom string, resetIntervalSec int, m
 		LoadedDomains: make(map[string]bool),
 		Accounts:      NewAccountStore(filepath.Join(dataPath, "players")),
 		Mail:          NewMailService(filepath.Join(dataPath, "mail")),
+		Reports:       NewReportService(filepath.Join(dataPath, "reports")),
 		Clock:         NewWorldClock(),
 		Config:        NewDefaultWorldConfig(),
 		Currencies:    NewCurrencyRegistry(),
@@ -475,7 +478,7 @@ func (w *World) MovePlayerByCommand(p *Player, targetRoomPath string, exitDir st
 		members := append([]*Player(nil), p.Party.Members...)
 		for _, m := range members {
 			if m != p && m.Alive && m.FollowLeader && !m.InCombat && m.Room == prevRoom {
-				m.Send(fmt.Sprintf("Podążasz za %s.", p.Username))
+				m.Send(fmt.Sprintf("Podążasz za %s.", m.PlayerNameFor(p, pl.NAR, false)))
 				_ = w.MovePlayerByCommand(m, targetRoomPath, exitDir)
 			}
 		}
@@ -530,13 +533,17 @@ func (w *World) MovePlayer(p *Player, targetRoomPath string, exitDir string, sil
 		}
 		oldRoom.RemovePlayer(p)
 		if !silent {
-			leaveMsg := fmt.Sprintf("%s odchodzi.", p.Desc.CapShort(pl.MIA))
-			if dirInfo, ok := LookupDirection(exitDir); ok {
-				leaveMsg = fmt.Sprintf("%s odchodzi %s.", p.Desc.CapShort(pl.MIA), dirInfo.LeavePhrase)
-			} else if exitDir != "" {
-				leaveMsg = fmt.Sprintf("%s odchodzi (%s).", p.Desc.CapShort(pl.MIA), exitDir)
-			}
-			oldRoom.BroadcastVisible(leaveMsg, p)
+			dirInfo, hasDir := LookupDirection(exitDir)
+			oldRoom.BroadcastVisibleFor(func(viewer *Player) string {
+				name := viewer.PlayerNameFor(p, pl.MIA, true)
+				if hasDir {
+					return fmt.Sprintf("%s odchodzi %s.", name, dirInfo.LeavePhrase)
+				}
+				if exitDir != "" {
+					return fmt.Sprintf("%s odchodzi (%s).", name, exitDir)
+				}
+				return fmt.Sprintf("%s odchodzi.", name)
+			}, p)
 		}
 	}
 
@@ -546,11 +553,14 @@ func (w *World) MovePlayer(p *Player, targetRoomPath string, exitDir string, sil
 
 	dest.AddPlayer(p)
 	if !silent {
-		enterMsg := fmt.Sprintf("%s przychodzi tutaj.", p.Desc.CapShort(pl.MIA))
-		if dirInfo, ok := LookupDirection(exitDir); ok {
-			enterMsg = fmt.Sprintf("%s przychodzi %s.", p.Desc.CapShort(pl.MIA), dirInfo.EnterPhrase)
-		}
-		dest.BroadcastVisible(enterMsg, p)
+		dirInfo, hasDir := LookupDirection(exitDir)
+		dest.BroadcastVisibleFor(func(viewer *Player) string {
+			name := viewer.PlayerNameFor(p, pl.MIA, true)
+			if hasDir {
+				return fmt.Sprintf("%s przychodzi %s.", name, dirInfo.EnterPhrase)
+			}
+			return fmt.Sprintf("%s przychodzi tutaj.", name)
+		}, p)
 	}
 
 	// Run destination room OnEnter hook (e.g. magazyn ejecting non-wizards, poczta checking mail)
@@ -634,6 +644,11 @@ func (w *World) handlePlayerDisconnect(p *Player) {
 	if p == nil || p.State == StateDisconnected {
 		return
 	}
+	p.SetEcho(true)
+	p.ChargenObj = nil
+	p.ChargenIsMigration = false
+	p.PendingLoginRoom = ""
+	p.ReportDraft = nil
 	w.releasePendingLogin(p)
 	wasPlaying := p.State >= StatePlaying && p.Username != ""
 	p.State = StateDisconnected
@@ -649,7 +664,9 @@ func (w *World) handlePlayerDisconnect(p *Player) {
 			if w.Config != nil && w.Config.DisconnectMsg != "" {
 				discTpl = w.Config.DisconnectMsg
 			}
-			oldRoom.BroadcastVisible(safeFmtString(discTpl, p.Desc.CapShort(pl.MIA)), p)
+			oldRoom.BroadcastVisibleFor(func(viewer *Player) string {
+				return safeFmtString(discTpl, viewer.PlayerNameFor(p, pl.MIA, true))
+			}, p)
 			oldRoom.RemovePlayer(p)
 			w.pushGMCPRoomEntitiesToRoom(oldRoom)
 		}
@@ -677,10 +694,11 @@ func (w *World) Tick() {
 	// 1c. Timed item counting ('policz')
 	w.tickCounting()
 
-	// 2. Combat rounds & fatigue recovery every 2 seconds
+	// 2. Combat rounds, fatigue recovery, and live admin CLI queue every 2 seconds
 	if w.tickCount%2 == 0 {
 		w.tickCombat()
 		w.tickFatigue()
+		w.tickAdminQueue()
 	}
 
 	// 3. NPC ambient chat / combat chat / acts

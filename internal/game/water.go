@@ -55,7 +55,9 @@ func (w *World) cmdDrinkWater(p *Player, args string) {
 				}
 			}
 			p.Send("Gasząc pragnienie, pijesz chłodną wodę.")
-			r.BroadcastVisible(fmt.Sprintf("%s pije wodę %s.", p.Desc.CapShort(pl.MIA), matchedPlace), p)
+			r.BroadcastVisibleFor(func(viewer *Player) string {
+				return fmt.Sprintf("%s pije wodę %s.", viewer.PlayerNameFor(p, pl.MIA, true), matchedPlace)
+			}, p)
 			return
 		}
 	}
@@ -93,5 +95,7 @@ func (w *World) cmdFillVessel(p *Player, query string) {
 	it.AlcoValue = 0
 	it.DrinkName = "czysta woda"
 	p.Send(fmt.Sprintf("Napełniasz %s chłodną, czystą wodą.", it.Desc.ShortForm(pl.BIE, false)))
-	r.BroadcastVisible(fmt.Sprintf("%s napełnia %s wodą.", p.Desc.CapShort(pl.MIA), it.Desc.ShortForm(pl.BIE, false)), p)
+	r.BroadcastVisibleFor(func(viewer *Player) string {
+		return fmt.Sprintf("%s napełnia %s wodą.", viewer.PlayerNameFor(p, pl.MIA, true), it.Desc.ShortForm(pl.BIE, false))
+	}, p)
 }

@@ -138,7 +138,9 @@ func (w *World) cmdForage(p *Player, verb, _ string) {
 	// ~18% chance to come up empty-handed (without depleting a room charge)
 	if rand.Intn(100) < 18 {
 		p.Send(modeSpec.MissSelfMsg)
-		r.BroadcastVisible(safeFmtString(modeSpec.MissRoomMsg, p.Desc.CapShort(pl.MIA)), p)
+		r.BroadcastVisibleFor(func(viewer *Player) string {
+			return safeFmtString(modeSpec.MissRoomMsg, viewer.PlayerNameFor(p, pl.MIA, true))
+		}, p)
 		return
 	}
 
@@ -162,6 +164,8 @@ func (w *World) cmdForage(p *Player, verb, _ string) {
 	} else {
 		p.Send(safeFmtString(modeSpec.FindSelfMsg, it.Desc.ShortForm(pl.BIE, false)))
 	}
-	r.BroadcastVisible(safeFmtString(modeSpec.FindRoomMsg, p.Desc.CapShort(pl.MIA), it.Desc.ShortForm(pl.BIE, false)), p)
+	r.BroadcastVisibleFor(func(viewer *Player) string {
+		return safeFmtString(modeSpec.FindRoomMsg, viewer.PlayerNameFor(p, pl.MIA, true), it.Desc.ShortForm(pl.BIE, false))
+	}, p)
 	w.pushGMCPCharVitals(p, false)
 }

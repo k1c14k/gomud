@@ -579,10 +579,14 @@ func (w *World) cmdBoard(p *Player, args string) {
 	w.cancelCounting(p, true)
 	oldRoom := p.Room
 	oldRoom.RemovePlayer(p)
-	oldRoom.BroadcastVisible(fmt.Sprintf("%s wsiada do %s.", p.Desc.CapShort(pl.MIA), chosen.Desc.ShortForm(pl.DOP, false)), p)
+	oldRoom.BroadcastVisibleFor(func(viewer *Player) string {
+		return fmt.Sprintf("%s wsiada do %s.", viewer.PlayerNameFor(p, pl.MIA, true), chosen.Desc.ShortForm(pl.DOP, false))
+	}, p)
 
 	chosen.CabinRoom.AddPlayer(p)
-	chosen.CabinRoom.Broadcast(fmt.Sprintf("%s wsiada do wnętrza pojazdu i zajmuje miejsce.", p.Desc.CapShort(pl.MIA)), p)
+	chosen.CabinRoom.BroadcastFor(func(viewer *Player) string {
+		return fmt.Sprintf("%s wsiada do wnętrza pojazdu i zajmuje miejsce.", viewer.PlayerNameFor(p, pl.MIA, true))
+	}, p)
 	p.Send(chosen.CabinRoom.FormatForPlayer(p))
 	w.pushGMCPRoom(p, true)
 	w.pushGMCPCharMoney(p, false)
@@ -613,11 +617,15 @@ func (w *World) cmdDisembark(p *Player, _ string) {
 	p.Meditating = false
 	w.cancelCounting(p, true)
 	tr.CabinRoom.RemovePlayer(p)
-	tr.CabinRoom.Broadcast(fmt.Sprintf("%s wysiada z pojazdu.", p.Desc.CapShort(pl.MIA)), p)
+	tr.CabinRoom.BroadcastFor(func(viewer *Player) string {
+		return fmt.Sprintf("%s wysiada z pojazdu.", viewer.PlayerNameFor(p, pl.MIA, true))
+	}, p)
 
 	dest.AddPlayer(p)
 	p.Send(fmt.Sprintf("Wysiadasz z %s.", tr.Desc.ShortForm(pl.DOP, false)))
-	dest.BroadcastVisible(fmt.Sprintf("%s wysiada z %s.", p.Desc.CapShort(pl.MIA), tr.Desc.ShortForm(pl.DOP, false)), p)
+	dest.BroadcastVisibleFor(func(viewer *Player) string {
+		return fmt.Sprintf("%s wysiada z %s.", viewer.PlayerNameFor(p, pl.MIA, true), tr.Desc.ShortForm(pl.DOP, false))
+	}, p)
 	if dest.VMObject != nil && dest.VMObject.HasMethod("OnEnter") {
 		ctx := w.newContext(p, dest, nil, nil)
 		if _, err := w.VM.Call(dest.VMObject, "OnEnter", nil, ctx); err != nil {

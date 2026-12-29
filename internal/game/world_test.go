@@ -307,8 +307,10 @@ func TestWorldFullFeatureParity(t *testing.T) {
 	p2 := connectTestClient(t, w)
 	p2.register("Ania", "haslo456", "k")
 
-	// Player 1 sees Player 2 arrive and talk
-	p1.waitFor("Ania przychodzi")
+	// Player 1 sees Player 2 arrive as stranger until Player 2 introduces herself
+	p1.waitFor("Nieznajoma kobieta przychodzi")
+	p2.send("przedstaw sie")
+	p1.waitFor("Nieznajoma kobieta przedstawia ci się jako Ania.")
 	p2.send("mow Cześć na szlaku!")
 	p1.waitFor("Ania mówi: Cześć na szlaku!")
 

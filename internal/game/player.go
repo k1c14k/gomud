@@ -15,9 +15,11 @@ const (
 	StateCreatePassword
 	StateCreateGender
 	StateChooseStart
+	StateChargen
 	StatePlaying
 	StateMailSubject
 	StateMailBody
+	StateBugReportBody
 	StateDisconnected
 )
 
@@ -34,14 +36,22 @@ type Player struct {
 	PasswordSalt string
 	WizardLevel  int
 
-	State           SessionState
-	PendingPwd      string
-	PendingLoginKey string
-	LoginAttempts   int
-	LastCastTick    int
-	LastAttackTick  int
-	MailDraft       *MailDraft
-	Counting      *CountTask
+	State              SessionState
+	PendingPwd         string
+	PendingLoginKey    string
+	LoginAttempts      int
+	LastCastTick       int
+	LastAttackTick     int
+	AppearanceAdjs     [][2]string
+	UnknownDesc        *pl.Descriptor
+	Introduced         map[string]bool
+	Remembered         []string
+	ChargenObj         *vm.Object
+	ChargenIsMigration bool
+	PendingLoginRoom   string
+	MailDraft          *MailDraft
+	ReportDraft        *BugReportDraft
+	Counting           *CountTask
 	Flags         map[string]int
 	Honor         int
 	ActiveTitle   string
@@ -74,6 +84,7 @@ func NewPlayerSession(w *World, inCh, outCh chan string) *Player {
 		State:          StateAskName,
 		LastCastTick:   -10,
 		LastAttackTick: -10,
+		Introduced:     make(map[string]bool),
 		Flags:          make(map[string]int),
 		Vaults:         make(map[string][]SavedItem),
 		GMCP:           NewGMCPState(),
@@ -125,6 +136,16 @@ func (p *Player) SetIdentity(name string, gender string) {
 	capName := pl.Capitalize(strings.ToLower(name))
 	p.Desc = pl.NewDescriptor()
 	p.Desc.SetName(pl.NewSimpleNoun(capName, g))
+	p.RebuildUnknownDesc()
+}
+
+// SetEcho requests the Telnet client to disable (false) or restore (true) local echo (RFC 857).
+func (p *Player) SetEcho(enabled bool) {
+	if enabled {
+		p.SendGMCP(GMCPMessage{Control: GMCPControlEchoOn})
+	} else {
+		p.SendGMCP(GMCPMessage{Control: GMCPControlEchoOff})
+	}
 }
 
 func (p *Player) Send(msg string) {
@@ -180,21 +201,5 @@ func (p *Player) hasItemInInventory(target *Item) bool {
 }
 
 func (p *Player) InspectText() string {
-	var b strings.Builder
-	b.WriteString(p.Desc.CapShort(pl.MIA) + " — " + p.DisplayTitle() + " (" + p.HealthDesc() + ").\n")
-	if len(p.Wielded) > 0 {
-		names := make([]string, len(p.Wielded))
-		for i, w := range p.Wielded {
-			names[i] = w.Short(pl.BIE)
-		}
-		b.WriteString("Dzierży: " + strings.Join(names, ", ") + ".\n")
-	}
-	if len(p.Worn) > 0 {
-		names := make([]string, len(p.Worn))
-		for i, a := range p.Worn {
-			names[i] = a.Short(pl.BIE)
-		}
-		b.WriteString("Ma na sobie: " + strings.Join(names, ", ") + ".\n")
-	}
-	return strings.TrimRight(b.String(), "\n")
+	return p.InspectTextFor(nil)
 }

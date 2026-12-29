@@ -59,6 +59,7 @@ const (
 type TelnetOptionByte byte
 
 const (
+	Echo  TelnetOptionByte = 1
 	MCCP2 TelnetOptionByte = 86
 	GMCP  TelnetOptionByte = 201
 )
@@ -226,7 +227,7 @@ func (t *Telnet) handleAsyncRead() {
 
 func (t *Telnet) handleLine(s string) {
 	if t.line_handler == nil {
-		logrus.Debug("No line handler set for telnet, line sent:", s)
+		logrus.Debugf("No line handler set for telnet (%d bytes dropped)", len(s))
 		return
 	}
 	select {
@@ -344,6 +345,22 @@ func (t *Telnet) handleGMCPOut() {
 		case msg, ok := <-t.gmcpOut:
 			if !ok {
 				return
+			}
+			switch msg.Control {
+			case game.GMCPControlEchoOff:
+				// RFC 857: server offers to echo -> client suppresses local echo & omits password from logs.
+				t.sendCommand(ConnectionCommand{
+					command: SendData,
+					data:    []byte{byte(InterpretAsCommand), byte(Will), byte(Echo)},
+				})
+				continue
+			case game.GMCPControlEchoOn:
+				// Restore normal client local echo after password entry.
+				t.sendCommand(ConnectionCommand{
+					command: SendData,
+					data:    []byte{byte(InterpretAsCommand), byte(Wont), byte(Echo)},
+				})
+				continue
 			}
 			t.SendGMCP(msg)
 		}

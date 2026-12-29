@@ -188,6 +188,8 @@ func TestTitlesHonorAndPartyFollow(t *testing.T) {
 		t.Fatalf("expected Knight title for Honor=35, got %q", p1.DisplayTitle())
 	}
 
+	p1.Introduced["towarzysz"] = true
+	p2.Introduced["lider"] = true
 	w.cmdPartyInvite(p1, "Towarzysz")
 	w.cmdPartyJoin(p2, "Lider")
 	if p2.Party == nil || p2.Party.Leader != p1 {

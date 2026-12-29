@@ -16,6 +16,32 @@ func hasWholeWord(text, word string) bool {
 	return false
 }
 
+func buildPubDrinkDescriptor(dr PubDrink) *pl.Descriptor {
+	d := pl.NewDescriptor()
+	nf := pl.InflectNoun(dr.NomName, dr.Gender)
+	if dr.GenitiveName != "" {
+		nf.Singular[int(pl.DOP)] = dr.GenitiveName
+	}
+	d.SetName(nf)
+	if dr.GenitiveName != "" && pl.Normalize(dr.GenitiveName) != pl.Normalize(dr.NomName) {
+		d.AddName(pl.NewSimpleNoun(dr.GenitiveName, dr.Gender))
+	}
+	for _, adj := range dr.Adjectives {
+		d.AddAdjective(adj.MascSg, adj.MascPl)
+	}
+	return d
+}
+
+func buildPubFoodDescriptor(fd PubFood) *pl.Descriptor {
+	d := pl.NewDescriptor()
+	nf := pl.InflectNoun(fd.Name, fd.Gender)
+	d.SetName(nf)
+	for _, adj := range fd.Adjectives {
+		d.AddAdjective(adj.MascSg, adj.MascPl)
+	}
+	return d
+}
+
 func (pc *PubConfig) effectiveCurrency(reg *CurrencyRegistry) string {
 	if pc == nil || pc.Currency == "" {
 		return reg.DefaultSystemID()
@@ -55,7 +81,9 @@ func (w *World) cmdPubOrder(p *Player, query string) {
 		}
 		p.HP = minInt(p.MaxHP, p.HP+heal)
 		p.Send(fmt.Sprintf("Zamawiasz i wypijasz %s (płacisz %s).", dr.ServeDesc, reg.FormatExactCurrency(cur, dr.OnSitePrice, pl.BIE)))
-		r.BroadcastVisible(fmt.Sprintf("%s zamawia i wypija %s.", p.Desc.CapShort(pl.MIA), dr.ServeDesc), p)
+		r.BroadcastVisibleFor(func(viewer *Player) string {
+			return fmt.Sprintf("%s zamawia i wypija %s.", viewer.PlayerNameFor(p, pl.MIA, true), dr.ServeDesc)
+		}, p)
 		w.pushGMCPCharVitals(p, false)
 		w.pushGMCPCharMoney(p, false)
 	}
@@ -77,34 +105,36 @@ func (w *World) cmdPubOrder(p *Player, query string) {
 		}
 		p.HP = minInt(p.MaxHP, p.HP+heal)
 		p.Send(fmt.Sprintf("Zamawiasz i zjadasz %s (płacisz %s).", fd.ServeDesc, reg.FormatExactCurrency(cur, fd.Price, pl.BIE)))
-		r.BroadcastVisible(fmt.Sprintf("%s zamawia i zjada %s.", p.Desc.CapShort(pl.MIA), fd.ServeDesc), p)
+		r.BroadcastVisibleFor(func(viewer *Player) string {
+			return fmt.Sprintf("%s zamawia i zjada %s.", viewer.PlayerNameFor(p, pl.MIA, true), fd.ServeDesc)
+		}, p)
 		w.pushGMCPCharVitals(p, false)
 		w.pushGMCPCharMoney(p, false)
 	}
 
-	// Pass 1: exact name match
+	// Pass 1: full Polish descriptor match (all cases + pre/post adjectives, e.g. "zupe", "goraca zupe", "zupe preriowa", "kawe")
 	for _, dr := range r.Pub.Drinks {
-		if pl.Normalize(dr.NomName) == nq || pl.Normalize(dr.GenitiveName) == nq {
+		if buildPubDrinkDescriptor(dr).Matches(query) {
 			serveDrink(dr)
 			return
 		}
 	}
 	for _, fd := range r.Pub.Foods {
-		if pl.Normalize(fd.Name) == nq {
+		if buildPubFoodDescriptor(fd).Matches(query) {
 			serveFood(fd)
 			return
 		}
 	}
 
-	// Pass 2: whole-word match in ServeDesc
+	// Pass 2: whole-word / phrase match in ServeDesc
 	for _, dr := range r.Pub.Drinks {
-		if hasWholeWord(dr.ServeDesc, nq) {
+		if hasWholeWord(dr.ServeDesc, nq) || strings.Contains(pl.Normalize(dr.ServeDesc), nq) {
 			serveDrink(dr)
 			return
 		}
 	}
 	for _, fd := range r.Pub.Foods {
-		if hasWholeWord(fd.ServeDesc, nq) {
+		if hasWholeWord(fd.ServeDesc, nq) || strings.Contains(pl.Normalize(fd.ServeDesc), nq) {
 			serveFood(fd)
 			return
 		}
@@ -158,7 +188,9 @@ func (w *World) cmdPubBuyTakeaway(p *Player, query string) {
 			}
 			p.SpendCurrency(cur, tf.Price)
 			p.Send(fmt.Sprintf("Kupujesz na wynos %s za %s.", it.Desc.ShortForm(pl.BIE, false), reg.FormatExactCurrency(cur, tf.Price, pl.BIE)))
-			r.BroadcastVisible(fmt.Sprintf("%s kupuje na wynos %s.", p.Desc.CapShort(pl.MIA), it.Desc.ShortForm(pl.BIE, false)), p)
+			r.BroadcastVisibleFor(func(viewer *Player) string {
+				return fmt.Sprintf("%s kupuje na wynos %s.", viewer.PlayerNameFor(p, pl.MIA, true), it.Desc.ShortForm(pl.BIE, false))
+			}, p)
 			w.pushGMCPCharMoney(p, false)
 			w.pushGMCPCharVitals(p, false)
 			return
@@ -167,7 +199,7 @@ func (w *World) cmdPubBuyTakeaway(p *Player, query string) {
 
 	// 2. Takeaway drink in vessel
 	for _, dr := range r.Pub.Drinks {
-		if pl.Normalize(dr.NomName) == nq || pl.Normalize(dr.GenitiveName) == nq || strings.Contains(pl.Normalize(dr.VesselDesc), nq) {
+		if buildPubDrinkDescriptor(dr).Matches(query) || strings.Contains(pl.Normalize(dr.VesselDesc), nq) {
 			if dr.TakeawayPrice <= 0 || dr.TakeawayLiters <= 0 {
 				p.Send("Tego napoju nie sprzedajemy na wynos.")
 				return
@@ -192,11 +224,11 @@ func (w *World) cmdPubBuyTakeaway(p *Player, query string) {
 				))
 				it.Desc.AddAdjective("podróżny", "podróżni")
 			}
-			it.Desc.AddName(pl.NewNounForms(
-				[]string{dr.NomName, dr.GenitiveName, dr.NomName, dr.NomName, dr.NomName, dr.NomName},
-				[]string{dr.NomName, dr.GenitiveName, dr.NomName, dr.NomName, dr.NomName, dr.NomName},
-				dr.Gender,
-			))
+			drinkNF := pl.InflectNoun(dr.NomName, dr.Gender)
+			if dr.GenitiveName != "" {
+				drinkNF.Singular[int(pl.DOP)] = dr.GenitiveName
+			}
+			it.Desc.AddName(drinkNF)
 			it.Long = dr.VesselDesc
 			it.Value = (dr.TakeawayPrice * reg.GetSystem(cur).BaseValuePerUnit) / 2
 			it.Weight = dr.TakeawayLiters * 1000
@@ -216,7 +248,9 @@ func (w *World) cmdPubBuyTakeaway(p *Player, query string) {
 			}
 			p.SpendCurrency(cur, dr.TakeawayPrice)
 			p.Send(fmt.Sprintf("Kupujesz na wynos %s (%s) za %s.", it.Desc.ShortForm(pl.BIE, false), dr.NomName, reg.FormatExactCurrency(cur, dr.TakeawayPrice, pl.BIE)))
-			r.BroadcastVisible(fmt.Sprintf("%s kupuje na wynos %s.", p.Desc.CapShort(pl.MIA), it.Desc.ShortForm(pl.BIE, false)), p)
+			r.BroadcastVisibleFor(func(viewer *Player) string {
+				return fmt.Sprintf("%s kupuje na wynos %s.", viewer.PlayerNameFor(p, pl.MIA, true), it.Desc.ShortForm(pl.BIE, false))
+			}, p)
 			w.pushGMCPCharMoney(p, false)
 			w.pushGMCPCharVitals(p, false)
 			return

@@ -99,6 +99,103 @@ func NewSimpleNoun(name string, gender Gender) NounForms {
 	return NewNounForms([]string{name}, []string{name}, gender)
 }
 
+// InflectNoun heuristically inflects a Polish singular nominative noun into all 6 singular cases
+// based on its grammatical gender and ending (used for pub menu items, takeaway food/drinks, etc.).
+func InflectNoun(nom string, gender Gender) NounForms {
+	nom = strings.TrimSpace(nom)
+	if nom == "" {
+		return NounForms{Gender: gender}
+	}
+	runes := []rune(nom)
+	n := len(runes)
+	if n < 2 {
+		return NewSimpleNoun(nom, gender)
+	}
+	last := unicode.ToLower(runes[n-1])
+	prev := unicode.ToLower(runes[n-2])
+
+	sg := []string{nom, nom, nom, nom, nom, nom}
+	switch gender {
+	case Zenski:
+		if last == 'a' {
+			stem := string(runes[:n-1])
+			dop := stem + "y"
+			cel := stem + "ie"
+			bie := stem + "ę"
+			nar := stem + "ą"
+			if prev == 'k' || prev == 'g' {
+				dop = stem + "i"
+				if prev == 'k' {
+					cel = string(runes[:n-2]) + "ce"
+				} else {
+					cel = string(runes[:n-2]) + "dze"
+				}
+			} else if prev == 'i' || prev == 'j' || prev == 'y' {
+				dop = stem + "i"
+				cel = stem + "i"
+			} else if prev == 'c' || prev == 'z' || prev == 'ż' || prev == 'ź' || prev == 's' || prev == 'ś' || prev == 'r' || prev == 'l' || prev == 'ł' {
+				if prev == 't' {
+					cel = string(runes[:n-2]) + "cie"
+				}
+				if prev == 'd' {
+					cel = string(runes[:n-2]) + "dzie"
+				}
+			} else if prev == 't' {
+				cel = string(runes[:n-2]) + "cie"
+			} else if prev == 'd' {
+				cel = string(runes[:n-2]) + "dzie"
+			}
+			sg = []string{nom, dop, cel, bie, nar, cel}
+		} else if last == 'ń' {
+			stem := string(runes[:n-1]) + "n"
+			sg = []string{nom, stem + "i", stem + "i", nom, stem + "ią", stem + "i"}
+		} else if last == 'n' || last == 'ć' || last == 'ś' || last == 'ź' {
+			stem := nom
+			switch last {
+			case 'ć':
+				stem = string(runes[:n-1]) + "c"
+			case 'ś':
+				stem = string(runes[:n-1]) + "s"
+			case 'ź':
+				stem = string(runes[:n-1]) + "z"
+			}
+			sg = []string{nom, stem + "i", stem + "i", nom, stem + "ią", stem + "i"}
+		}
+	case NijakiNos, NijakiOs:
+		if last == 'o' {
+			stem := string(runes[:n-1])
+			nar := stem + "em"
+			if prev == 'k' || prev == 'g' {
+				nar = stem + "iem"
+			}
+			sg = []string{nom, stem + "a", stem + "u", nom, nar, stem + "ie"}
+		} else if last == 'e' {
+			stem := string(runes[:n-1])
+			sg = []string{nom, stem + "a", stem + "u", nom, stem + "em", stem + "u"}
+		}
+	case MeskiOs, MeskiNosZyw:
+		if last == 'a' {
+			stem := string(runes[:n-1])
+			sg = []string{nom, stem + "y", stem + "ie", stem + "ę", stem + "ą", stem + "ie"}
+		} else {
+			nar := nom + "em"
+			if last == 'k' || last == 'g' {
+				nar = nom + "iem"
+			}
+			sg = []string{nom, nom + "a", nom + "owi", nom + "a", nar, nom + "u"}
+		}
+	default: // MeskiNosNzyw
+		if last != 'a' && last != 'o' && last != 'e' && last != 'y' {
+			nar := nom + "em"
+			if last == 'k' || last == 'g' {
+				nar = nom + "iem"
+			}
+			sg = []string{nom, nom + "u", nom + "owi", nom, nar, nom + "u"}
+		}
+	}
+	return NewNounForms(sg, sg, gender)
+}
+
 func (nf NounForms) Form(c Case, plural bool) string {
 	idx := int(c)
 	if idx < 0 || idx >= 6 {

@@ -385,6 +385,9 @@ func TestVirtualGridCanonicalPortalsEvictionAndGMCPControls(t *testing.T) {
 	w.Players["alfa"] = pA
 	w.Players["beta"] = pB
 
+	pA.Introduced["beta"] = true
+	pB.Introduced["alfa"] = true
+
 	w.cmdPartyInvite(pA, "Beta")
 	if pA.Party != nil {
 		t.Fatalf("cmdPartyInvite must not create a 1-person party before acceptance")

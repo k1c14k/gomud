@@ -232,7 +232,9 @@ func (w *World) cmdShopBuy(p *Player, query string) {
 	p.SpendCurrency(cur, price)
 	w.cancelCounting(p, false)
 	p.Send(fmt.Sprintf("Kupujesz %s za %s.", it.Desc.ShortForm(pl.BIE, false), reg.FormatExactCurrency(cur, price, pl.BIE)))
-	r.BroadcastVisible(fmt.Sprintf("%s kupuje %s.", p.Desc.CapShort(pl.MIA), it.Desc.ShortForm(pl.BIE, false)), p)
+	r.BroadcastVisibleFor(func(viewer *Player) string {
+		return fmt.Sprintf("%s kupuje %s.", viewer.PlayerNameFor(p, pl.MIA, true), it.Desc.ShortForm(pl.BIE, false))
+	}, p)
 	w.pushGMCPCharMoney(p, false)
 	w.pushGMCPCharVitals(p, false)
 }
@@ -340,7 +342,9 @@ func (w *World) cmdShopSell(p *Player, query string) {
 	}
 	soldList := strings.Join(parts, ", ")
 	p.Send(fmt.Sprintf("Sprzedajesz %s za %s.", soldList, reg.FormatExactCurrency(cur, totalPrice, pl.BIE)))
-	r.BroadcastVisible(fmt.Sprintf("%s sprzedaje %s.", p.Desc.CapShort(pl.MIA), soldList), p)
+	r.BroadcastVisibleFor(func(viewer *Player) string {
+		return fmt.Sprintf("%s sprzedaje %s.", viewer.PlayerNameFor(p, pl.MIA, true), soldList)
+	}, p)
 	w.pushGMCPCharMoney(p, false)
 	w.pushGMCPCharVitals(p, false)
 }

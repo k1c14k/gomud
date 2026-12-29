@@ -210,6 +210,28 @@ func (w *World) newWorldVMObject() *vm.Object {
 		w.StartingRoom = strings.TrimSuffix(valToString(args[0]), ".gms")
 		return nil
 	})
+	cls.RegisterInternalMethod("SetChargenScript", 1, 0, func(args []vm.Value) []vm.Value {
+		w.ChargenScript = strings.TrimSuffix(strings.Trim(valToString(args[0]), "/"), ".gms")
+		return nil
+	})
+	cls.RegisterInternalMethod("NormalizePL", 1, 1, func(args []vm.Value) []vm.Value {
+		return []vm.Value{vm.NewStringValue(pl.Normalize(valToString(args[0])))}
+	})
+	cls.RegisterInternalMethod("Fields", 1, 1, func(args []vm.Value) []vm.Value {
+		fields := strings.Fields(valToString(args[0]))
+		elems := make([]vm.Value, len(fields))
+		for i, f := range fields {
+			elems[i] = vm.NewStringValue(f)
+		}
+		return []vm.Value{vm.NewArrayValue(elems)}
+	})
+	cls.RegisterInternalMethod("DeclineAdj", 3, 1, func(args []vm.Value) []vm.Value {
+		g := pl.MeskiOs
+		if strings.ToLower(strings.TrimSpace(valToString(args[2]))) == "female" {
+			g = pl.Zenski
+		}
+		return []vm.Value{vm.NewStringValue(pl.DeclineAdjective(valToString(args[0]), valToString(args[1]), g, pl.MIA, false))}
+	})
 	cls.RegisterInternalMethod("SetWorldName", 1, 0, func(args []vm.Value) []vm.Value {
 		w.Config.WorldName = valToString(args[0])
 		return nil
@@ -1454,6 +1476,55 @@ func (w *World) newPlayerVMObject(p *Player) *vm.Object {
 	})
 	cls.RegisterInternalMethod("Gender", 0, 1, func(_ []vm.Value) []vm.Value {
 		return []vm.Value{vm.NewStringValue(p.Gender)}
+	})
+	cls.RegisterInternalMethod("SetGender", 1, 0, func(args []vm.Value) []vm.Value {
+		g := strings.ToLower(strings.TrimSpace(valToString(args[0])))
+		if g != "female" {
+			g = "male"
+		}
+		p.SetIdentity(p.Username, g)
+		return nil
+	})
+	cls.RegisterInternalMethod("SetAppearance", 1, 0, func(args []vm.Value) []vm.Value {
+		adjs := valToAdjectives(args[0])
+		pairs := make([][2]string, 0, len(adjs))
+		for _, a := range adjs {
+			pairs = append(pairs, [2]string{a.MascSg, a.MascPl})
+		}
+		p.SetAppearance(pairs)
+		return nil
+	})
+	cls.RegisterInternalMethod("GetAppearanceDesc", 0, 1, func(_ []vm.Value) []vm.Value {
+		if p.UnknownDesc == nil {
+			p.RebuildUnknownDesc()
+		}
+		return []vm.Value{vm.NewStringValue(p.UnknownDesc.ShortForm(pl.MIA, false))}
+	})
+	cls.RegisterInternalMethod("SetStats", 1, 0, func(args []vm.Value) []vm.Value {
+		vals := valToIntSlice(args[0])
+		var st [6]int
+		for i := 0; i < 6; i++ {
+			if i < len(vals) {
+				st[i] = vals[i]
+			} else {
+				st[i] = 24
+			}
+		}
+		p.SetStats(st)
+		return nil
+	})
+	cls.RegisterInternalMethod("SetNeeds", 2, 0, func(args []vm.Value) []vm.Value {
+		p.Hunger = valToInt(args[0])
+		p.Thirst = valToInt(args[1])
+		return nil
+	})
+	cls.RegisterInternalMethod("SetHomeRoom", 1, 0, func(args []vm.Value) []vm.Value {
+		p.HomeRoom = strings.TrimSuffix(strings.Trim(valToString(args[0]), "/"), ".gms")
+		return nil
+	})
+	cls.RegisterInternalMethod("FinishChargen", 1, 0, func(args []vm.Value) []vm.Value {
+		w.completeChargen(p, strings.TrimSuffix(strings.Trim(valToString(args[0]), "/"), ".gms"))
+		return nil
 	})
 	cls.RegisterInternalMethod("AddSanityLoss", 1, 0, func(args []vm.Value) []vm.Value {
 		p.AddSanityLoss(valToInt(args[0]))

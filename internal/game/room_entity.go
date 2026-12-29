@@ -302,6 +302,32 @@ func (r *Room) BroadcastVisible(msg string, exclude ...*Player) {
 	r.Broadcast(msg, exclude...)
 }
 
+func (r *Room) BroadcastFor(msgFn func(viewer *Player) string, exclude ...*Player) {
+	if r == nil || msgFn == nil {
+		return
+	}
+	skip := make(map[*Player]bool, len(exclude))
+	for _, ex := range exclude {
+		if ex != nil {
+			skip[ex] = true
+		}
+	}
+	for _, p := range r.Players {
+		if !skip[p] {
+			if msg := msgFn(p); msg != "" {
+				p.Send(msg)
+			}
+		}
+	}
+}
+
+func (r *Room) BroadcastVisibleFor(msgFn func(viewer *Player) string, exclude ...*Player) {
+	if r == nil || r.IsDark() {
+		return
+	}
+	r.BroadcastFor(msgFn, exclude...)
+}
+
 func (r *Room) FormatForPlayer(viewer *Player) string {
 	if r.IsDark() {
 		return "Jest tu całkowicie ciemno. Bez źródła światła nie widzisz zupełnie nic."
@@ -345,10 +371,11 @@ func (r *Room) FormatForPlayer(viewer *Player) string {
 		if p == viewer {
 			continue
 		}
+		name := viewer.PlayerNameFor(p, pl.MIA, true)
 		if p.Resting {
-			b.WriteString(fmt.Sprintf("%s siedzi tu i odpoczywa.\n", p.Desc.CapShort(pl.MIA)))
+			b.WriteString(fmt.Sprintf("%s siedzi tu i odpoczywa.\n", name))
 		} else {
-			b.WriteString(fmt.Sprintf("%s stoi tutaj.\n", p.Desc.CapShort(pl.MIA)))
+			b.WriteString(fmt.Sprintf("%s stoi tutaj.\n", name))
 		}
 	}
 	for _, n := range r.NPCs {
