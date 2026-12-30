@@ -30,3 +30,5 @@
 !config/
 !/flowdef.yaml
 !/GEMINI.md
+!/Dockerfile
+!/.dockerignore
