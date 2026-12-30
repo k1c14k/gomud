@@ -1,63 +1,75 @@
 package vm
 
-import "github.com/sirupsen/logrus"
+import (
+	"fmt"
 
-// add(a,b)    | StringValue      		   | ObjectValue              | BooleanValue              | NumberValue
-// StringValue | concatenate(a,b)		   | unsupportedAddition(a,b) | concatenate(a,b.String()) | concatenate(a,b.String())
-// ObjectValue | unsupportedAddition(a,b)  | unsupportedAddition(a,b) | unsupportedAddition(a,b)  | unsupportedAddition(a,b)
-// BooleanValue| concatenate(a.String(),b) | unsupportedAddition(a,b) | or(a, b)                  | or(a, b.isTruthy())
-// NumberValue | concatenate(a.String(),b) | unsupportedAddition(a,b) | or(a.isTruthy(), b)       | a + b
+	"github.com/sirupsen/logrus"
+)
 
-func add(a Value, b Value) Value {
-	switch a.(type) {
-	case StringValue:
-		switch b.(type) {
-		case StringValue:
-			return concatenate(a, b)
-		case ObjectValue:
-			return unsupportedAddition(a, b)
-		case BooleanValue:
-			return concatenate(a, NewStringValue(b.String()))
-		case NumberValue:
-			return concatenate(a, NewStringValue(b.String()))
+func addSafe(a Value, b Value) (Value, error) {
+	if sa, ok := UnwrapString(a); ok {
+		if sb, ok := UnwrapString(b); ok {
+			if len(sa)+len(sb) > maxStringBytes {
+				return nil, fmt.Errorf("string concatenation exceeds maximum length (%d bytes)", maxStringBytes)
+			}
+			return NewStringValue(sa + sb), nil
 		}
-	case ObjectValue:
-		return unsupportedAddition(a, b)
-	case BooleanValue:
-		switch b.(type) {
-		case StringValue:
-			return concatenate(NewStringValue(a.String()), b)
-		case ObjectValue:
-			return unsupportedAddition(a, b)
-		case BooleanValue:
-			return or(a, b)
-		case NumberValue:
-			return or(a, BooleanValue{Value: b.isTruthy()})
+		if nb, ok := UnwrapNumber(b); ok {
+			return NewStringValue(sa + NewNumberValue(nb).String()), nil
 		}
-	case NumberValue:
-		switch b.(type) {
-		case StringValue:
-			return concatenate(NewStringValue(a.String()), b)
-		case ObjectValue:
-			return unsupportedAddition(a, b)
-		case BooleanValue:
-			return or(BooleanValue{Value: a.isTruthy()}, b)
-		case NumberValue:
-			return NewNumberValue(a.(NumberValue).Value + b.(NumberValue).Value)
+		if bb, ok := UnwrapBool(b); ok {
+			return NewStringValue(sa + NewBooleanValue(bb).String()), nil
+		}
+		return nil, fmt.Errorf("addition not supported between %T and %T", a, b)
+	}
+
+	if sb, ok := UnwrapString(b); ok {
+		if na, ok := UnwrapNumber(a); ok {
+			return NewStringValue(NewNumberValue(na).String() + sb), nil
+		}
+		if ba, ok := UnwrapBool(a); ok {
+			return NewStringValue(NewBooleanValue(ba).String() + sb), nil
+		}
+		return nil, fmt.Errorf("addition not supported between %T and %T", a, b)
+	}
+
+	if na, ok := UnwrapNumber(a); ok {
+		if nb, ok := UnwrapNumber(b); ok {
+			return NewNumberValue(na + nb), nil
+		}
+		if bb, ok := UnwrapBool(b); ok {
+			return BooleanValue{Value: na != 0 || bb}, nil
+		}
+		return nil, fmt.Errorf("addition not supported between %T and %T", a, b)
+	}
+
+	if ba, ok := UnwrapBool(a); ok {
+		if bb, ok := UnwrapBool(b); ok {
+			return BooleanValue{Value: ba || bb}, nil
+		}
+		if nb, ok := UnwrapNumber(b); ok {
+			return BooleanValue{Value: ba || nb != 0}, nil
+		}
+		return nil, fmt.Errorf("addition not supported between %T and %T", a, b)
+	}
+
+	if aa, ok := a.(*ArrayValue); ok {
+		if ab, ok := b.(*ArrayValue); ok {
+			combined := make([]Value, 0, len(aa.Elements)+len(ab.Elements))
+			combined = append(combined, aa.Elements...)
+			combined = append(combined, ab.Elements...)
+			return NewArrayValue(combined), nil
 		}
 	}
-	return nil
+
+	return nil, fmt.Errorf("addition not supported between %T and %T", a, b)
 }
 
-func or(a Value, b Value) Value {
-	return BooleanValue{Value: a.isTruthy() || b.isTruthy()}
-}
-
-func unsupportedAddition(a Value, b Value) Value {
-	logrus.Panic("Addition not supported between", a, "and", b)
-	return nil
-}
-
-func concatenate(a Value, b Value) Value {
-	return NewStringValue(a.String() + b.String())
+func add(a Value, b Value) Value {
+	v, err := addSafe(a, b)
+	if err != nil {
+		logrus.Panic(err.Error())
+		return nil
+	}
+	return v
 }

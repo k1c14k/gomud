@@ -1,31 +1,25 @@
 package vm
 
-import "github.com/sirupsen/logrus"
+import (
+	"fmt"
 
-// sub(a, b)   | StringValue      		     | ObjectValue                 | BooleanValue                    | NumberValue
-// StringValue | unsupportedSubtraction(a,b) | unsupportedSubtraction(a,b) | unsupportedSubtraction(a,b)     | unsupportedSubtraction(a,b)
-// ObjectValue | unsupportedSubtraction(a,b) | unsupportedSubtraction(a,b) | unsupportedSubtraction(a,b)     | unsupportedSubtraction(a,b)
-// BooleanValue| unsupportedSubtraction(a,b) | unsupportedSubtraction(a,b) | unsupportedSubtraction(a,b)     | unsupportedSubtraction(a,b)
-// NumberValue | unsupportedSubtraction(a,b) | unsupportedSubtraction(a,b) | unsupportedSubtraction(a,b)     | a - b
+	"github.com/sirupsen/logrus"
+)
 
-func subtract(a Value, b Value) Value {
-	switch a.(type) {
-	case StringValue:
-		return unsupportedSubtraction(a, b)
-	case ObjectValue:
-		return unsupportedSubtraction(a, b)
-	case BooleanValue:
-		return unsupportedSubtraction(a, b)
-	case NumberValue:
-		if b, ok := b.(NumberValue); ok {
-			return NewNumberValue(a.(NumberValue).Value - b.Value)
+func subtractSafe(a Value, b Value) (Value, error) {
+	if na, ok := UnwrapNumber(a); ok {
+		if nb, ok := UnwrapNumber(b); ok {
+			return NewNumberValue(na - nb), nil
 		}
-		return unsupportedSubtraction(a, b)
 	}
-	return nil
+	return nil, fmt.Errorf("subtraction not supported between %T and %T", a, b)
 }
 
-func unsupportedSubtraction(a Value, b Value) Value {
-	logrus.Panic("Subtraction not supported between", a, "and", b)
-	return nil
+func subtract(a Value, b Value) Value {
+	v, err := subtractSafe(a, b)
+	if err != nil {
+		logrus.Panic(err.Error())
+		return nil
+	}
+	return v
 }

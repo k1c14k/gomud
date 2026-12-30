@@ -12,52 +12,93 @@ func TestLexer(t *testing.T) {
 	}{
 		{
 			name:  "context tokens",
-			input: "player room item player.room",
+			input: "player room item npc world self player.room",
 			expected: []Token{
-				{ContextToken, "player"},
-				{ContextToken, "room"},
-				{ContextToken, "item"},
-				{ContextToken, "player"},
-				{MethodCallToken, "."},
-				{ContextToken, "room"},
-				{EofToken, ""},
+				{Typ: ContextToken, rawValue: "player"},
+				{Typ: ContextToken, rawValue: "room"},
+				{Typ: ContextToken, rawValue: "item"},
+				{Typ: ContextToken, rawValue: "npc"},
+				{Typ: ContextToken, rawValue: "world"},
+				{Typ: ContextToken, rawValue: "self"},
+				{Typ: ContextToken, rawValue: "player"},
+				{Typ: MethodCallToken, rawValue: "."},
+				{Typ: ContextToken, rawValue: "room"},
+				{Typ: EofToken, rawValue: ""},
 			},
 		},
 		{
 			name:  "identifiers",
 			input: "myVar foo_bar",
 			expected: []Token{
-				{IdentifierToken, "myVar"},
-				{IdentifierToken, "foo_bar"},
-				{EofToken, ""},
+				{Typ: IdentifierToken, rawValue: "myVar"},
+				{Typ: IdentifierToken, rawValue: "foo_bar"},
+				{Typ: EofToken, rawValue: ""},
 			},
 		},
 		{
 			name:  "keywords and operators",
-			input: "func if == := \"str\"",
+			input: `func if == := "str"`,
 			expected: []Token{
-				{FuncToken, "func"},
-				{IfToken, "if"},
-				{EqualToken, "=="},
-				{CreateAndAssignToken, ":="},
-				{StringToken, "str"},
-				{EofToken, ""},
+				{Typ: FuncToken, rawValue: "func"},
+				{Typ: IfToken, rawValue: "if"},
+				{Typ: EqualToken, rawValue: "=="},
+				{Typ: CreateAndAssignToken, rawValue: ":="},
+				{Typ: StringToken, rawValue: "str"},
+				{Typ: EofToken, rawValue: ""},
 			},
 		},
 		{
 			name:  "mixed parsing",
 			input: "if player.health == 100 { return }",
 			expected: []Token{
-				{IfToken, "if"},
-				{ContextToken, "player"},
-				{MethodCallToken, "."},
-				{IdentifierToken, "health"},
-				{EqualToken, "=="},
-				{NumericToken, "100"},
-				{OpenBraceToken, "{"},
-				{ReturnToken, "return"},
-				{CloseBraceToken, "}"},
-				{EofToken, ""},
+				{Typ: IfToken, rawValue: "if"},
+				{Typ: ContextToken, rawValue: "player"},
+				{Typ: MethodCallToken, rawValue: "."},
+				{Typ: IdentifierToken, rawValue: "health"},
+				{Typ: EqualToken, rawValue: "=="},
+				{Typ: NumericToken, rawValue: "100"},
+				{Typ: OpenBraceToken, rawValue: "{"},
+				{Typ: ReturnToken, rawValue: "return"},
+				{Typ: CloseBraceToken, rawValue: "}"},
+				{Typ: EofToken, rawValue: ""},
+			},
+		},
+		{
+			name:  "comments and v2 operators",
+			input: "// line comment\n/* block\ncomment */\nwhile !done && (a <= 5 || b != 0) { x += 1; arr[0] = true | false; y = nil }",
+			expected: []Token{
+				{Typ: WhileToken, rawValue: "while"},
+				{Typ: NotToken, rawValue: "!"},
+				{Typ: IdentifierToken, rawValue: "done"},
+				{Typ: AndToken, rawValue: "&&"},
+				{Typ: OpenParenToken, rawValue: "("},
+				{Typ: IdentifierToken, rawValue: "a"},
+				{Typ: LessEqualToken, rawValue: "<="},
+				{Typ: NumericToken, rawValue: "5"},
+				{Typ: OrToken, rawValue: "||"},
+				{Typ: IdentifierToken, rawValue: "b"},
+				{Typ: NotEqualToken, rawValue: "!="},
+				{Typ: NumericToken, rawValue: "0"},
+				{Typ: CloseParenToken, rawValue: ")"},
+				{Typ: OpenBraceToken, rawValue: "{"},
+				{Typ: IdentifierToken, rawValue: "x"},
+				{Typ: PlusAssignToken, rawValue: "+="},
+				{Typ: NumericToken, rawValue: "1"},
+				{Typ: SemicolonToken, rawValue: ";"},
+				{Typ: IdentifierToken, rawValue: "arr"},
+				{Typ: OpenBracketToken, rawValue: "["},
+				{Typ: NumericToken, rawValue: "0"},
+				{Typ: CloseBracketToken, rawValue: "]"},
+				{Typ: AssignToken, rawValue: "="},
+				{Typ: TrueToken, rawValue: "true"},
+				{Typ: BitOrToken, rawValue: "|"},
+				{Typ: FalseToken, rawValue: "false"},
+				{Typ: SemicolonToken, rawValue: ";"},
+				{Typ: IdentifierToken, rawValue: "y"},
+				{Typ: AssignToken, rawValue: "="},
+				{Typ: NilToken, rawValue: "nil"},
+				{Typ: CloseBraceToken, rawValue: "}"},
+				{Typ: EofToken, rawValue: ""},
 			},
 		},
 	}
@@ -111,6 +152,7 @@ func TestLexerUnterminatedStringReturnsInvalidToken(t *testing.T) {
 		{name: "plain unterminated", input: `"unterminated`},
 		{name: "escaped quote at EOF", input: `"hello\"`},
 		{name: "trailing backslash at EOF", input: `"hello\`},
+		{name: "unterminated block comment", input: `/* never closed`},
 	}
 
 	for _, tc := range cases {
@@ -120,7 +162,6 @@ func TestLexerUnterminatedStringReturnsInvalidToken(t *testing.T) {
 			if tok.Typ != InvalidToken {
 				t.Fatalf("expected InvalidToken for %q, got %v", tc.input, tok)
 			}
-			// Reading past InvalidToken must return EofToken without panicking.
 			eof := l.ReadNext()
 			if eof.Typ != EofToken {
 				t.Fatalf("expected EofToken after InvalidToken, got %v", eof)
@@ -134,6 +175,10 @@ func TestLexerEscapedBackslashBeforeClosingQuote(t *testing.T) {
 	tok := l.ReadNext()
 	if tok.Typ != StringToken || tok.GetRawValue() != `hello\\` {
 		t.Fatalf("expected StringToken with escaped backslash, got %v", tok)
+	}
+	val, err := tok.GetValueString()
+	if err != nil || val != `hello\` {
+		t.Fatalf("expected unescaped 'hello\\', got %q (err=%v)", val, err)
 	}
 	eof := l.ReadNext()
 	if eof.Typ != EofToken {

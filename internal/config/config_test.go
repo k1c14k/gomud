@@ -52,7 +52,11 @@ func Test_loadConfigFromYamlString(t *testing.T) {
 					Port: 2323,
 				},
 				MudlibConfig: MudlibConfig{
-					MudlibPath: "mudlib/",
+					MudlibPath:           "mudlib/",
+					ResetIntervalSeconds: 900,
+				},
+				DataConfig: DataConfig{
+					DataPath: "data/",
 				},
 			},
 			wantErr: false,
@@ -69,7 +73,11 @@ func Test_loadConfigFromYamlString(t *testing.T) {
 					Port: 2323,
 				},
 				MudlibConfig: MudlibConfig{
-					MudlibPath: "mudlib/",
+					MudlibPath:           "mudlib/",
+					ResetIntervalSeconds: 900,
+				},
+				DataConfig: DataConfig{
+					DataPath: "data/",
 				},
 			},
 			wantErr: false,

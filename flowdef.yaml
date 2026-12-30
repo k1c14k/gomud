@@ -63,10 +63,11 @@ tasks:
       {artifacts_section}
 
       ## Oczekiwany wynik
-      1. Zapoznaj się z kodem Go (`internal/`, `cmd/`, `mudlib/`) i zaimplementuj wymagane zmiany zgodnie z opisem GitHub Issue.
+      1. Zapoznaj się z kodem Go (`internal/`, `cmd/`, `mudlib/`) i zaimplementuj wymagane zmiany zgodnie z opisem GitHub Issue (w przypadku kolejnej iteracji po review najpierw przeanalizuj uwagi z PR `{pr_url}`).
       2. Dodaj lub zaktualizuj testy jednostkowe i uruchom `go test ./...` oraz `go vet ./...`.
-      3. Zapisz raport weryfikacji w pliku `{artifact_required}`.
-      4. Wykonaj odpowiednią akcję `twerk`:
+      3. Zacommituj zmiany na gałęzi roboczej i wypchnij ją na `origin`. Jeśli to kolejna iteracja po nieudanym review i istnieje już PR (`{pr_url}`), wypchnij poprawki jako kolejne commity na tę samą gałąź (NIE twórz nowego brancha ani nowego PR); w przeciwnym razie utwórz PR do `develop` (przez `twerk work pr {slug}` lub `gh pr create --base develop`).
+      4. Zapisz raport weryfikacji (wraz z linkiem do PR) w pliku `{artifact_required}`.
+      5. Zakończ zadanie poleceniem `twerk` (przejście do `done` wymaga istniejącego PR):
       {actions_section}
 
   GoMudReviewTask:
@@ -92,7 +93,7 @@ tasks:
       {artifacts_section}
 
       ## Wynik przeglądu (`twerk`)
-      Sprawdź poprawność zmian w Go, zgodność z opisem GitHub Issue oraz pokrycie testami (`go test ./...`, `go vet ./...`).
+      Sprawdź Pull Request (`{pr_url}` — np. `gh pr view` / `gh pr diff`), poprawność zmian w Go, zgodność z opisem GitHub Issue oraz pokrycie testami (`go test ./...`, `go vet ./...`).
       Zapisz uwagi w `{artifact_required}`, a następnie zaakceptuj lub odrzuć (odrzucenie utworzy nową iterację zadania):
       {actions_section}
 
@@ -124,8 +125,9 @@ tasks:
       {artifacts_section}
 
       ## Instrukcje wykonania
-      1. Odtwórz błąd testem w Go (`go test ./...`) i zidentyfikuj przyczynę źródłową.
+      1. Odtwórz błąd testem w Go (`go test ./...`) i zidentyfikuj przyczynę źródłową (w przypadku kolejnej iteracji po review przeanalizuj komentarze z PR `{pr_url}`).
       2. Wdróż poprawkę wraz z testem regresyjnym i uruchom `go test ./...` oraz `go vet ./...`.
-      3. Zapisz raport weryfikacji w pliku `{artifact_required}`.
-      4. Zakończ lub oznacz jako `notabug` / `blocked` poleceniem `twerk`:
+      3. Zacommituj zmiany na gałęzi roboczej i wypchnij ją na `origin`. Jeśli to kolejna iteracja po nieudanym review i istnieje już PR (`{pr_url}`), wypchnij poprawki jako kolejne commity na tę samą gałąź (NIE twórz nowego brancha ani nowego PR); w przeciwnym razie utwórz PR do `develop` (przez `twerk work pr {slug}` lub `gh pr create --base develop`).
+      4. Zapisz raport weryfikacji (wraz z linkiem do PR) w pliku `{artifact_required}`.
+      5. Zakończ (`done` wymaga istniejącego PR) lub oznacz jako `notabug` / `blocked` poleceniem `twerk`:
       {actions_section}

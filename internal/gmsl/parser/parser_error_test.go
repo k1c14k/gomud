@@ -134,8 +134,8 @@ func TestParserInvalidInputsReturnError(t *testing.T) {
 			wantErrContains: "expected CloseBraceToken",
 		},
 		{
-			name:            "return missing expression",
-			input:           "func test() { return }",
+			name:            "return invalid expression",
+			input:           "func test() { return + }",
 			wantErrContains: "unexpected token",
 		},
 		{
